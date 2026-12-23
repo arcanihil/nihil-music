@@ -1,0 +1,65 @@
+package com.nihil.music.feature.stats
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.nihil.music.core.database.TrackDao
+import com.nihil.music.feature.player.PlayerController
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class StatsUiState(
+    val period: StatsPeriod = StatsPeriod.WEEK,
+    val offset: Int = 0,
+    val isLoading: Boolean = true,
+    val snapshot: StatsSnapshot? = null,
+)
+
+@HiltViewModel
+class StatsViewModel @Inject constructor(
+    private val statsRepository: StatsRepository,
+    private val trackDao: TrackDao,
+    private val playerController: PlayerController,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(StatsUiState())
+    val uiState: StateFlow<StatsUiState> = _uiState.asStateFlow()
+
+    init {
+        refresh()
+    }
+
+    fun selectPeriod(period: StatsPeriod) {
+        _uiState.update { it.copy(period = period, offset = 0) }
+        refresh()
+    }
+
+    fun stepPeriod(delta: Int) {
+        val current = _uiState.value
+        if (current.period == StatsPeriod.ALL) return
+        val nextOffset = (current.offset + delta).coerceAtMost(0)
+        if (nextOffset == current.offset) return
+        _uiState.update { it.copy(offset = nextOffset) }
+        refresh()
+    }
+
+    fun refresh() {
+        val current = _uiState.value
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            val snap = statsRepository.loadStats(current.period, current.offset)
+            _uiState.update { it.copy(isLoading = false, snapshot = snap) }
+        }
+    }
+
+    fun playTopTrack(trackId: Long) {
+        viewModelScope.launch {
+            val track = trackDao.getById(trackId) ?: return@launch
+            playerController.playTrack(track)
+        }
+    }
+}

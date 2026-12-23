@@ -1,0 +1,1026 @@
+package com.nihil.music.feature.player
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.NightlightRound
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.Player
+import com.nihil.music.core.theme.ArcaneAmethyst
+import com.nihil.music.core.theme.ArcaneAmethystGlow
+import com.nihil.music.core.theme.ArcaneBackground
+import com.nihil.music.core.theme.ArcaneGlassCard
+import com.nihil.music.core.theme.ArcaneSurfaceElevated
+import com.nihil.music.core.theme.AstralCyan
+import com.nihil.music.core.theme.CelestialGold
+import com.nihil.music.core.theme.DuskSlate
+import com.nihil.music.core.theme.MidnightIndigo
+import com.nihil.music.core.theme.MistLavender
+import com.nihil.music.core.theme.StarlightWhite
+import com.nihil.music.core.theme.VoidObsidian
+import com.nihil.music.core.ui.TrackCoverArt
+import com.nihil.music.core.ui.formatDurationMs
+
+@Composable
+fun MiniPlayerBar(
+    state: PlayerUiState,
+    onExpand: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val track = state.currentTrack ?: return
+    val progress = if (state.durationMs > 0L) {
+        (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)
+    } else 0f
+
+    ArcaneGlassCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clickable(onClick = onExpand),
+        shape = RoundedCornerShape(18.dp),
+        accentBorder = true,
+        backgroundColor = Color(0xFF14172B),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Glowing progress filament along top edge
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .background(Color.White.copy(alpha = 0.06f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .height(2.5.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(ArcaneAmethyst, AstralCyan, CelestialGold),
+                            ),
+                        ),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TrackCoverArt(
+                    coverUri = track.coverUri,
+                    contentDescription = track.title,
+                    modifier = Modifier.size(44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    iconSize = 20.dp,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = StarlightWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        MiniEqualizerBars(isPlaying = state.isPlaying)
+                    }
+                    Text(
+                        text = track.artist.ifBlank { "Неизвестный исполнитель" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MistLavender,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = onTogglePlay) {
+                    Icon(
+                        imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = "Воспроизвести / Пауза",
+                        tint = StarlightWhite,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+                IconButton(onClick = onNext) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "Следующий",
+                        tint = MistLavender,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact 3-bar dancing equalizer indicator shown beside the active playing track title.
+ */
+@Composable
+fun MiniEqualizerBars(
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = listOf(ArcaneAmethystGlow, AstralCyan, CelestialGold)
+
+    if (!isPlaying) {
+        // Zero CPU/GPU animations while paused
+        val staticHeights = listOf(0.28f, 0.42f, 0.25f)
+        Canvas(modifier = modifier.size(width = 16.dp, height = 14.dp)) {
+            val barW = 3.dp.toPx()
+            val gap = (size.width - barW * 3f) / 2f
+            staticHeights.forEachIndexed { idx, frac ->
+                val h = size.height * frac
+                val x = idx * (barW + gap)
+                drawRoundRect(
+                    color = colors[idx],
+                    topLeft = Offset(x, size.height - h),
+                    size = androidx.compose.ui.geometry.Size(barW, h),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                )
+            }
+        }
+        return
+    }
+
+    val transition = rememberInfiniteTransition(label = "mini_eq")
+    val b1 by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "b1",
+    )
+    val b2 by transition.animateFloat(
+        initialValue = 0.95f,
+        targetValue = 0.30f,
+        animationSpec = infiniteRepeatable(tween(520, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "b2",
+    )
+    val b3 by transition.animateFloat(
+        initialValue = 0.40f,
+        targetValue = 0.92f,
+        animationSpec = infiniteRepeatable(tween(370, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "b3",
+    )
+    val heights = listOf(b1, b2, b3)
+
+    Canvas(modifier = modifier.size(width = 16.dp, height = 14.dp)) {
+        val barW = 3.dp.toPx()
+        val gap = (size.width - barW * 3f) / 2f
+        heights.forEachIndexed { idx, frac ->
+            val h = size.height * frac
+            val x = idx * (barW + gap)
+            drawRoundRect(
+                color = colors[idx],
+                topLeft = Offset(x, size.height - h),
+                size = androidx.compose.ui.geometry.Size(barW, h),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FullPlayerOverlay(
+    state: PlayerUiState,
+    eqState: EqualizerUiState,
+    onSampleVisualizer: (FloatArray) -> Unit,
+    isVisualizerLive: Boolean,
+    showStars: Boolean,
+    onClose: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onSelectSleepTimer: (Int?) -> Unit,
+    onToggleEqEnabled: (Boolean) -> Unit,
+    onSelectEqPreset: (EqPreset) -> Unit,
+    onChangeEqBand: (Int, Int) -> Unit,
+    onChangeBassBoost: (Int) -> Unit,
+    onToggleAutoHeadroom: (Boolean) -> Unit,
+    onPlayQueueIndex: (Int) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
+    onRemoveQueueItem: (Int) -> Unit,
+) {
+    AnimatedVisibility(
+        visible = state.isFullPlayerVisible && state.currentTrack != null,
+        enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+        exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+    ) {
+        val track = state.currentTrack ?: return@AnimatedVisibility
+        var showQueueSheet by remember { mutableStateOf(false) }
+        var showSleepSheet by remember { mutableStateOf(false) }
+        var showSpeedSheet by remember { mutableStateOf(false) }
+        var showEqSheet by remember { mutableStateOf(false) }
+
+        var isScrubbing by remember { mutableStateOf(false) }
+        var scrubFraction by remember { mutableFloatStateOf(0f) }
+
+        val duration = state.durationMs.coerceAtLeast(1L)
+        val displayedFraction = if (isScrubbing) scrubFraction else (state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+        val displayedPositionMs = (displayedFraction * duration).toLong()
+
+        val context = LocalContext.current
+        var targetPrimary by remember { mutableStateOf(ArcaneAmethyst) }
+        var targetSecondary by remember { mutableStateOf(AstralCyan) }
+        LaunchedEffect(track.coverUri) {
+            val palette = withContext(Dispatchers.IO) { extractCoverColors(context, track.coverUri) }
+            targetPrimary = palette.first
+            targetSecondary = palette.second
+        }
+        val primaryGlow by animateColorAsState(
+            targetValue = if (state.isPlaying) targetPrimary else targetPrimary.copy(alpha = 0.55f),
+            animationSpec = tween(durationMillis = 650),
+            label = "primary_glow",
+        )
+        val secondaryGlow by animateColorAsState(
+            targetValue = targetSecondary,
+            animationSpec = tween(durationMillis = 650),
+            label = "secondary_glow",
+        )
+
+        ArcaneBackground(
+            showStars = showStars,
+            primaryGlow = primaryGlow,
+            secondaryGlow = secondaryGlow,
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures { _, dragAmount ->
+                        if (dragAmount > 28f) onClose()
+                    }
+                },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // Top bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Свернуть",
+                            tint = StarlightWhite,
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = "СЕЙЧАС ЗВУЧИТ",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CelestialGold.copy(alpha = 0.9f),
+                        )
+                        if (track.album.isNotBlank()) {
+                            Text(
+                                text = track.album,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MistLavender,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onToggleFavorite) {
+                        Icon(
+                            imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = "Избранное",
+                            tint = if (track.isFavorite) CelestialGold else MistLavender,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.weight(0.7f))
+
+                // Isolated reactive visualizer & smooth continuous 360° rotating vinyl cover (zero lag!)
+                ReactiveCoverVisualizer(
+                    coverUri = track.coverUri,
+                    title = track.title,
+                    isPlaying = state.isPlaying,
+                    isVisualizerLive = isVisualizerLive,
+                    onSampleVisualizer = onSampleVisualizer,
+                    primaryGlow = primaryGlow,
+                    secondaryGlow = secondaryGlow,
+                )
+
+                Spacer(Modifier.weight(0.7f))
+
+                // Title & artist
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = StarlightWhite,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = track.artist.ifBlank { "Неизвестный исполнитель" },
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MistLavender,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Spacer(Modifier.height(22.dp))
+
+                // Seek slider
+                Slider(
+                    value = displayedFraction,
+                    onValueChange = {
+                        isScrubbing = true
+                        scrubFraction = it
+                    },
+                    onValueChangeFinished = {
+                        isScrubbing = false
+                        onSeekTo((scrubFraction * duration).toLong())
+                    },
+                    colors = SliderDefaults.colors(
+                        thumbColor = CelestialGold,
+                        activeTrackColor = ArcaneAmethystGlow,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.14f),
+                    ),
+                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = formatDurationMs(displayedPositionMs),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MistLavender,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = formatDurationMs(state.durationMs),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MistLavender,
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Primary transport controls
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onToggleShuffle) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shuffle,
+                            contentDescription = "Перемешать",
+                            tint = if (state.shuffleEnabled) CelestialGold else DuskSlate,
+                        )
+                    }
+                    IconButton(onClick = onPrevious, modifier = Modifier.size(54.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Предыдущий",
+                            tint = StarlightWhite,
+                            modifier = Modifier.size(38.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(74.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(ArcaneAmethyst, AstralCyan),
+                                ),
+                            )
+                            .clickable(onClick = onTogglePlay),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = "Пауза / Старт",
+                            tint = VoidObsidian,
+                            modifier = Modifier.size(40.dp),
+                        )
+                    }
+                    IconButton(onClick = onNext, modifier = Modifier.size(54.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Следующий",
+                            tint = StarlightWhite,
+                            modifier = Modifier.size(38.dp),
+                        )
+                    }
+                    IconButton(onClick = onCycleRepeat) {
+                        val (icon, tint) = when (state.repeatMode) {
+                            Player.REPEAT_MODE_ONE -> Icons.Rounded.RepeatOne to CelestialGold
+                            Player.REPEAT_MODE_ALL -> Icons.Rounded.Repeat to AstralCyan
+                            else -> Icons.Rounded.Repeat to DuskSlate
+                        }
+                        Icon(imageVector = icon, contentDescription = "Повтор", tint = tint)
+                    }
+                }
+
+                Spacer(Modifier.height(22.dp))
+
+                // Utility row: EQ, Speed, Sleep timer, Queue
+                ArcaneGlassCard(
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        TextButton(onClick = { showEqSheet = true }) {
+                            Icon(
+                                Icons.Rounded.GraphicEq,
+                                null,
+                                tint = if (eqState.enabled) AstralCyan else MistLavender,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "EQ",
+                                color = if (eqState.enabled) AstralCyan else StarlightWhite,
+                            )
+                        }
+                        TextButton(onClick = { showSpeedSheet = true }) {
+                            Icon(Icons.Rounded.Speed, null, tint = MistLavender, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("${state.playbackSpeed}x", color = StarlightWhite)
+                        }
+                        TextButton(onClick = { showSleepSheet = true }) {
+                            Icon(
+                                Icons.Rounded.NightlightRound,
+                                null,
+                                tint = if (state.sleepTimerMinutesLeft != null) CelestialGold else MistLavender,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                state.sleepTimerMinutesLeft?.let { "${it}м" } ?: "Сон",
+                                color = if (state.sleepTimerMinutesLeft != null) CelestialGold else StarlightWhite,
+                            )
+                        }
+                        TextButton(onClick = { showQueueSheet = true }) {
+                            Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = MistLavender, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("${state.queue.size}", color = StarlightWhite)
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+
+        if (showEqSheet) {
+            EqualizerBottomSheet(
+                state = eqState,
+                onDismiss = { showEqSheet = false },
+                onToggleEnabled = onToggleEqEnabled,
+                onSelectPreset = onSelectEqPreset,
+                onChangeBand = onChangeEqBand,
+                onChangeBassBoost = onChangeBassBoost,
+                onToggleAutoHeadroom = onToggleAutoHeadroom,
+            )
+        }
+
+        if (showQueueSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showQueueSheet = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = MidnightIndigo,
+            ) {
+                Column(modifier = Modifier.padding(bottom = 24.dp)) {
+                    Text(
+                        text = "Очередь воспроизведения",
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(380.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        itemsIndexed(state.queue, key = { idx, t -> "${t.id}_$idx" }) { idx, item ->
+                            val isCurrent = idx == state.currentIndex
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isCurrent) ArcaneAmethyst.copy(alpha = 0.22f) else Color.Transparent)
+                                    .clickable { onPlayQueueIndex(idx) }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TrackCoverArt(
+                                    coverUri = item.coverUri,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(40.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    iconSize = 18.dp,
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (isCurrent) CelestialGold else StarlightWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = item.artist.ifBlank { "Неизвестный" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MistLavender,
+                                        maxLines = 1,
+                                    )
+                                }
+                                if (idx > 0) {
+                                    IconButton(onClick = { onMoveQueueItem(idx, idx - 1) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Rounded.ArrowUpward, null, tint = DuskSlate, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                if (idx < state.queue.lastIndex) {
+                                    IconButton(onClick = { onMoveQueueItem(idx, idx + 1) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Rounded.ArrowDownward, null, tint = DuskSlate, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                IconButton(onClick = { onRemoveQueueItem(idx) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Rounded.Close, null, tint = DuskSlate, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showSleepSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showSleepSheet = false },
+                containerColor = MidnightIndigo,
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp).navigationBarsPadding()) {
+                    Text("Таймер сна", style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.height(12.dp))
+                    val options = listOf<Int?>(null, 10, 20, 30, 45, 60)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        options.take(3).forEach { mins ->
+                            FilterChip(
+                                selected = state.sleepTimerMinutesLeft == mins,
+                                onClick = {
+                                    onSelectSleepTimer(mins)
+                                    showSleepSheet = false
+                                },
+                                label = { Text(mins?.let { "$it мин" } ?: "Выкл") },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = ArcaneAmethyst),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        options.drop(3).forEach { mins ->
+                            FilterChip(
+                                selected = state.sleepTimerMinutesLeft == mins,
+                                onClick = {
+                                    onSelectSleepTimer(mins)
+                                    showSleepSheet = false
+                                },
+                                label = { Text("$mins мин") },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = ArcaneAmethyst),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+
+        if (showSpeedSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showSpeedSheet = false },
+                containerColor = MidnightIndigo,
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp).navigationBarsPadding()) {
+                    Text("Скорость воспроизведения", style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.height(12.dp))
+                    val speeds = listOf(0.75f, 1.0f, 1.15f, 1.25f, 1.5f, 2.0f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        speeds.take(3).forEach { spd ->
+                            FilterChip(
+                                selected = state.playbackSpeed == spd,
+                                onClick = {
+                                    onSelectSpeed(spd)
+                                    showSpeedSheet = false
+                                },
+                                label = { Text("${spd}x") },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = ArcaneAmethyst),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        speeds.drop(3).forEach { spd ->
+                            FilterChip(
+                                selected = state.playbackSpeed == spd,
+                                onClick = {
+                                    onSelectSpeed(spd)
+                                    showSpeedSheet = false
+                                },
+                                label = { Text("${spd}x") },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = ArcaneAmethyst),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReactiveCoverVisualizer(
+    coverUri: String?,
+    title: String,
+    isPlaying: Boolean,
+    isVisualizerLive: Boolean,
+    onSampleVisualizer: (FloatArray) -> Unit,
+    primaryGlow: Color,
+    secondaryGlow: Color,
+) {
+    val barCount = AudioVisualizerManager.BAR_COUNT
+    val targetBars = remember { FloatArray(barCount) { 0.06f } }
+    val displayBars = remember { FloatArray(barCount) { 0.06f } }
+
+    // Continuous angle accumulator: rotates a full 360° smoothly and pauses right where it is (no snapback!)
+    var vinylAngle by remember { mutableFloatStateOf(0f) }
+    var haloAngle by remember { mutableFloatStateOf(0f) }
+    var wavePhase by remember { mutableFloatStateOf(0f) }
+    var bassEnergy by remember { mutableFloatStateOf(0f) }
+    var frameTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isPlaying, isVisualizerLive) {
+        if (!isPlaying) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { now ->
+                val dt = if (lastNanos == 0L) 0.016f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastNanos = now
+
+                // Full smooth 360° rotation (~18s per revolution for vinyl, ~12s for halo ring)
+                vinylAngle = (vinylAngle + dt * 20f) % 360f
+                haloAngle = (haloAngle + dt * 30f) % 360f
+                wavePhase = (wavePhase + dt * 3.2f) % (2f * PI.toFloat())
+
+                if (isVisualizerLive) {
+                    onSampleVisualizer(targetBars)
+                    var bassSum = 0f
+                    for (i in 0 until barCount) {
+                        val target = targetBars[i]
+                        val cur = displayBars[i]
+                        // Frame-rate independent interpolation: ultra-responsive attack, silky decay
+                        val rate = if (target > cur) 24f else 10f
+                        val alpha = (dt * rate).coerceIn(0.08f, 0.94f)
+                        val next = cur + (target - cur) * alpha
+                        displayBars[i] = next
+                        if (i < 8) bassSum += next
+                    }
+                    bassEnergy = (bassSum / 8f).coerceIn(0f, 1f)
+                } else {
+                    var bassSum = 0f
+                    for (i in 0 until barCount) {
+                        val h1 = sin(wavePhase * 2f + i * 0.52f)
+                        val h2 = sin(wavePhase * 3f - i * 0.92f)
+                        val h3 = cos(wavePhase * 1.4f + i * 0.28f)
+                        val next = ((h1 * 0.48f + h2 * 0.34f + h3 * 0.18f + 1f) / 2f).coerceIn(0.08f, 1f)
+                        displayBars[i] = next
+                        if (i < 8) bassSum += next
+                    }
+                    bassEnergy = (bassSum / 8f).coerceIn(0f, 1f)
+                }
+                frameTick++
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth(0.84f)
+            .aspectRatio(1f),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            // Read frameTick inside draw lambda so ONLY the Canvas invalidates — zero recompositions!
+            val unusedTick = frameTick
+            @Suppress("UNUSED_EXPRESSION")
+            unusedTick
+
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val center = Offset(cx, cy)
+            val minDim = size.minDimension
+            val pulseScale = if (isPlaying) 0.92f + bassEnergy * 0.16f else 0.92f
+            val outerR = (minDim / 2f) * pulseScale
+
+            // Reactive ambient glow matched to cover art colors
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        primaryGlow.copy(alpha = if (isPlaying) (0.36f + bassEnergy * 0.26f).coerceAtMost(0.65f) else 0.18f),
+                        secondaryGlow.copy(alpha = if (isPlaying) (0.14f + bassEnergy * 0.18f).coerceAtMost(0.36f) else 0.06f),
+                        Color.Transparent,
+                    ),
+                    center = center,
+                    radius = outerR,
+                ),
+                radius = outerR,
+                center = center,
+            )
+
+            // 48-bar high-sensitivity mirror equalizer ring
+            val innerRadius = minDim * 0.355f
+            val maxBarLen = minDim * 0.145f
+            val barStroke = 3.5.dp.toPx()
+            for (i in 0 until barCount) {
+                val theta = (i.toFloat() / barCount) * (2f * PI.toFloat()) - (PI.toFloat() / 2f)
+                val mirrorIdx = if (i < barCount / 2) i * 2 else (barCount - 1 - i) * 2
+                val amp = if (isPlaying) {
+                    displayBars[mirrorIdx.coerceIn(0, barCount - 1)].coerceIn(0.06f, 1f)
+                } else {
+                    0.07f
+                }
+                val len = maxBarLen * amp
+                val cosT = cos(theta)
+                val sinT = sin(theta)
+                val start = Offset(cx + innerRadius * cosT, cy + innerRadius * sinT)
+                val end = Offset(cx + (innerRadius + len) * cosT, cy + (innerRadius + len) * sinT)
+                val barColor = when {
+                    i % 3 == 0 -> secondaryGlow.copy(alpha = if (isPlaying) (0.48f + amp * 0.52f).coerceAtMost(1f) else 0.26f)
+                    i % 3 == 1 -> primaryGlow.copy(alpha = if (isPlaying) (0.50f + amp * 0.50f).coerceAtMost(1f) else 0.28f)
+                    else -> CelestialGold.copy(alpha = if (isPlaying) (0.42f + amp * 0.55f).coerceAtMost(1f) else 0.22f)
+                }
+                drawLine(
+                    color = barColor,
+                    start = start,
+                    end = end,
+                    strokeWidth = barStroke,
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            // Rotating sweep halo border synced to cover palette
+            rotate(haloAngle) {
+                drawArc(
+                    brush = Brush.sweepGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            primaryGlow.copy(alpha = 0.90f),
+                            secondaryGlow.copy(alpha = 0.85f),
+                            CelestialGold.copy(alpha = 0.72f),
+                            Color.Transparent,
+                        ),
+                    ),
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = Offset(size.width * 0.15f, size.height * 0.15f),
+                    size = androidx.compose.ui.geometry.Size(size.width * 0.70f, size.height * 0.70f),
+                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
+                )
+            }
+        }
+
+        // Smooth continuous 360° rotating vinyl cover art
+        TrackCoverArt(
+            coverUri = coverUri,
+            contentDescription = title,
+            modifier = Modifier
+                .fillMaxSize(0.64f)
+                .graphicsLayer {
+                    rotationZ = vinylAngle
+                    val s = if (isPlaying) 1f + bassEnergy * 0.035f else 1f
+                    scaleX = s
+                    scaleY = s
+                }
+                .clip(CircleShape),
+            shape = CircleShape,
+            iconSize = 62.dp,
+        )
+    }
+}
+
+/**
+ * Extracts a vivid (primary, secondary) glow color pair from the track's cover image.
+ * Samples a tiny scaled bitmap on IO for instant <5ms performance with zero external dependencies.
+ */
+private fun extractCoverColors(context: android.content.Context, coverUri: String?): Pair<Color, Color> {
+    if (coverUri.isNullOrBlank()) return ArcaneAmethyst to AstralCyan
+    return runCatching {
+        val uri = Uri.parse(coverUri)
+        val bmp = context.contentResolver.openInputStream(uri)?.use { stream ->
+            val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+            BitmapFactory.decodeStream(stream, null, opts)
+        } ?: return ArcaneAmethyst to AstralCyan
+
+        val tiny = Bitmap.createScaledBitmap(bmp, 24, 24, true)
+        if (tiny !== bmp) bmp.recycle()
+
+        val hsv = FloatArray(3)
+        // Quantize hue into 12 buckets (30° each), weighted by saturation & mid-high brightness
+        val bucketWeight = FloatArray(12)
+        val bucketR = FloatArray(12)
+        val bucketG = FloatArray(12)
+        val bucketB = FloatArray(12)
+
+        for (y in 0 until tiny.height) {
+            for (x in 0 until tiny.width) {
+                val px = tiny.getPixel(x, y)
+                val r = android.graphics.Color.red(px)
+                val g = android.graphics.Color.green(px)
+                val b = android.graphics.Color.blue(px)
+                android.graphics.Color.RGBToHSV(r, g, b, hsv)
+                val sat = hsv[1]
+                val valB = hsv[2]
+                // Skip near-black, near-white, and dull grey pixels
+                if (valB < 0.18f || (sat < 0.18f && valB > 0.85f)) continue
+                val weight = (sat * 1.4f + 0.15f) * valB
+                val idx = ((hsv[0] / 30f).toInt()).coerceIn(0, 11)
+                bucketWeight[idx] += weight
+                bucketR[idx] += r * weight
+                bucketG[idx] += g * weight
+                bucketB[idx] += b * weight
+            }
+        }
+        tiny.recycle()
+
+        val topIndices = bucketWeight.indices
+            .filter { bucketWeight[it] > 0.5f }
+            .sortedByDescending { bucketWeight[it] }
+
+        if (topIndices.isEmpty()) return ArcaneAmethyst to AstralCyan
+
+        fun boostColor(idx: Int): Color {
+            val w = bucketWeight[idx]
+            val r = (bucketR[idx] / w).toInt().coerceIn(0, 255)
+            val g = (bucketG[idx] / w).toInt().coerceIn(0, 255)
+            val b = (bucketB[idx] / w).toInt().coerceIn(0, 255)
+            val outHsv = FloatArray(3)
+            android.graphics.Color.RGBToHSV(r, g, b, outHsv)
+            // Keep glow rich and visible against our dark obsidian background
+            outHsv[1] = outHsv[1].coerceIn(0.45f, 0.90f)
+            outHsv[2] = outHsv[2].coerceIn(0.62f, 0.92f)
+            return Color(android.graphics.Color.HSVToColor(outHsv))
+        }
+
+        val primary = boostColor(topIndices.first())
+        val secondaryIdx = topIndices.drop(1).firstOrNull { idx ->
+            val diff = kotlin.math.abs(idx - topIndices.first())
+            minOf(diff, 12 - diff) >= 2
+        }
+        val secondary = if (secondaryIdx != null) {
+            boostColor(secondaryIdx)
+        } else {
+            // Derive a harmonious complementary shift (+60° hue) for single-tone covers
+            val outHsv = FloatArray(3)
+            android.graphics.Color.colorToHSV(
+                android.graphics.Color.rgb(
+                    (primary.red * 255).toInt(),
+                    (primary.green * 255).toInt(),
+                    (primary.blue * 255).toInt(),
+                ),
+                outHsv,
+            )
+            outHsv[0] = (outHsv[0] + 60f) % 360f
+            outHsv[1] = outHsv[1].coerceIn(0.50f, 0.88f)
+            outHsv[2] = outHsv[2].coerceIn(0.65f, 0.95f)
+            Color(android.graphics.Color.HSVToColor(outHsv))
+        }
+        primary to secondary
+    }.getOrDefault(ArcaneAmethyst to AstralCyan)
+}

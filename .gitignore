@@ -1,0 +1,26 @@
+# Gradle / Android build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+Релизы/
+
+# Local SDK paths & IDE files
+local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+*.log
+
+# Signing keys & secrets
+*.jks
+*.keystore
+keystore.properties
+*cookies*.txt
+*.env
