@@ -19,6 +19,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -384,9 +386,12 @@ fun FullPlayerOverlay(
                             style = MaterialTheme.typography.labelSmall,
                             color = CelestialGold.copy(alpha = 0.9f),
                         )
-                        if (track.album.isNotBlank()) {
+                        val cleanAlbum = track.album.trim().takeIf { a ->
+                            a.isNotBlank() && a.lowercase() !in setOf("download", "downloads", "music", "nihilmusic", "<unknown>")
+                        }
+                        if (cleanAlbum != null) {
                             Text(
-                                text = track.album,
+                                text = cleanAlbum,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MistLavender,
                                 maxLines = 1,
@@ -439,22 +444,23 @@ fun FullPlayerOverlay(
 
                 Spacer(Modifier.height(22.dp))
 
-                // Seek slider
-                Slider(
-                    value = displayedFraction,
-                    onValueChange = {
+                // Sleek custom glowing seek bar (replaces chunky M3 Expressive vertical-stick Slider)
+                ArcaneSeekBar(
+                    fraction = displayedFraction,
+                    primaryGlow = primaryGlow,
+                    secondaryGlow = secondaryGlow,
+                    isScrubbing = isScrubbing,
+                    onScrubStart = { f ->
                         isScrubbing = true
-                        scrubFraction = it
+                        scrubFraction = f
                     },
-                    onValueChangeFinished = {
+                    onScrub = { f ->
+                        scrubFraction = f
+                    },
+                    onScrubEnd = { f ->
                         isScrubbing = false
-                        onSeekTo((scrubFraction * duration).toLong())
+                        onSeekTo((f * duration).toLong())
                     },
-                    colors = SliderDefaults.colors(
-                        thumbColor = CelestialGold,
-                        activeTrackColor = ArcaneAmethystGlow,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.14f),
-                    ),
                 )
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Text(
@@ -765,6 +771,98 @@ fun FullPlayerOverlay(
 }
 
 @Composable
+private fun ArcaneSeekBar(
+    fraction: Float,
+    primaryGlow: Color,
+    secondaryGlow: Color,
+    isScrubbing: Boolean,
+    onScrubStart: (Float) -> Unit,
+    onScrub: (Float) -> Unit,
+    onScrubEnd: (Float) -> Unit,
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    var latestFrac by remember { mutableFloatStateOf(clamped) }
+    if (!isScrubbing) latestFrac = clamped
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val f = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    latestFrac = f
+                    onScrubEnd(f)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val f = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        latestFrac = f
+                        onScrubStart(f)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val f = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        latestFrac = f
+                        onScrub(f)
+                    },
+                    onDragEnd = { onScrubEnd(latestFrac) },
+                    onDragCancel = { onScrubEnd(latestFrac) },
+                )
+            },
+    ) {
+        val cy = size.height / 2f
+        val trackH = 4.5.dp.toPx()
+        val thumbR = if (isScrubbing) 8.5.dp.toPx() else 6.5.dp.toPx()
+        val usableW = (size.width - thumbR * 2f).coerceAtLeast(1f)
+        val thumbX = thumbR + usableW * clamped
+
+        // Inactive track
+        drawLine(
+            color = Color.White.copy(alpha = 0.14f),
+            start = Offset(thumbR, cy),
+            end = Offset(size.width - thumbR, cy),
+            strokeWidth = trackH,
+            cap = StrokeCap.Round,
+        )
+
+        // Active glowing gradient track
+        if (clamped > 0.002f) {
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(primaryGlow, secondaryGlow, CelestialGold),
+                    startX = thumbR,
+                    endX = size.width - thumbR,
+                ),
+                start = Offset(thumbR, cy),
+                end = Offset(thumbX, cy),
+                strokeWidth = trackH,
+                cap = StrokeCap.Round,
+            )
+        }
+
+        // Soft halo + crisp glowing circular thumb
+        drawCircle(
+            color = CelestialGold.copy(alpha = if (isScrubbing) 0.36f else 0.20f),
+            radius = thumbR * 1.9f,
+            center = Offset(thumbX, cy),
+        )
+        drawCircle(
+            color = CelestialGold,
+            radius = thumbR,
+            center = Offset(thumbX, cy),
+        )
+        drawCircle(
+            color = StarlightWhite.copy(alpha = 0.85f),
+            radius = thumbR * 0.42f,
+            center = Offset(thumbX, cy),
+        )
+    }
+}
+
+@Composable
 private fun ReactiveCoverVisualizer(
     coverUri: String?,
     title: String,
@@ -793,8 +891,8 @@ private fun ReactiveCoverVisualizer(
                 val dt = if (lastNanos == 0L) 0.016f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 lastNanos = now
 
-                // Full smooth 360° rotation (~18s per revolution for vinyl, ~12s for halo ring)
-                vinylAngle = (vinylAngle + dt * 20f) % 360f
+                // Full smooth 360° rotation (~24s per graceful vinyl revolution, ~12s for halo ring)
+                vinylAngle = (vinylAngle + dt * 15f) % 360f
                 haloAngle = (haloAngle + dt * 30f) % 360f
                 wavePhase = (wavePhase + dt * 3.2f) % (2f * PI.toFloat())
 
@@ -852,39 +950,57 @@ private fun ReactiveCoverVisualizer(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        primaryGlow.copy(alpha = if (isPlaying) (0.36f + bassEnergy * 0.26f).coerceAtMost(0.65f) else 0.18f),
-                        secondaryGlow.copy(alpha = if (isPlaying) (0.14f + bassEnergy * 0.18f).coerceAtMost(0.36f) else 0.06f),
+                        primaryGlow.copy(alpha = if (isPlaying) (0.44f + bassEnergy * 0.28f).coerceAtMost(0.74f) else 0.22f),
+                        secondaryGlow.copy(alpha = if (isPlaying) (0.20f + bassEnergy * 0.20f).coerceAtMost(0.44f) else 0.08f),
                         Color.Transparent,
                     ),
                     center = center,
-                    radius = outerR,
+                    radius = outerR * 1.15f,
                 ),
-                radius = outerR,
+                radius = outerR * 1.15f,
                 center = center,
             )
 
-            // 48-bar high-sensitivity mirror equalizer ring
-            val innerRadius = minDim * 0.355f
-            val maxBarLen = minDim * 0.145f
-            val barStroke = 3.5.dp.toPx()
+            // Unified breathing scale so cover, halo ring, and equalizer bars ALWAYS stay locked together
+            val coverPulse = if (isPlaying) 1f + bassEnergy * 0.032f else 1f
+            val coverRadius = (minDim * 0.32f) * coverPulse
+            val haloRadius = coverRadius + 7.dp.toPx()
+            val innerRadius = haloRadius + 5.dp.toPx()
+            val maxBarLen = (minDim * 0.140f)
+            val barStroke = 3.4.dp.toPx()
+            val halfBars = barCount / 2
+            val quarter = barCount / 4
             for (i in 0 until barCount) {
                 val theta = (i.toFloat() / barCount) * (2f * PI.toFloat()) - (PI.toFloat() / 2f)
-                val mirrorIdx = if (i < barCount / 2) i * 2 else (barCount - 1 - i) * 2
+                // Exact 4-way mirror centered dead-on at 12:00, 3:00, 6:00, and 9:00 (zero leaning!)
+                val distFromTop = minOf(i, barCount - i)
+                val distFromVertical = minOf(distFromTop, halfBars - distFromTop)
+                val specIdx = ((distFromVertical.toFloat() / quarter.coerceAtLeast(1)) * (barCount - 1)).toInt()
+                    .coerceIn(0, barCount - 1)
                 val amp = if (isPlaying) {
-                    displayBars[mirrorIdx.coerceIn(0, barCount - 1)].coerceIn(0.06f, 1f)
+                    displayBars[specIdx].coerceIn(0.10f, 1f)
                 } else {
-                    0.07f
+                    0.10f
                 }
                 val len = maxBarLen * amp
                 val cosT = cos(theta)
                 val sinT = sin(theta)
                 val start = Offset(cx + innerRadius * cosT, cy + innerRadius * sinT)
                 val end = Offset(cx + (innerRadius + len) * cosT, cy + (innerRadius + len) * sinT)
+                // Symmetric color gradient matching the cover palette (no lopsided stripe shift)
+                val blendT = distFromVertical.toFloat() / quarter.coerceAtLeast(1)
                 val barColor = when {
-                    i % 3 == 0 -> secondaryGlow.copy(alpha = if (isPlaying) (0.48f + amp * 0.52f).coerceAtMost(1f) else 0.26f)
-                    i % 3 == 1 -> primaryGlow.copy(alpha = if (isPlaying) (0.50f + amp * 0.50f).coerceAtMost(1f) else 0.28f)
-                    else -> CelestialGold.copy(alpha = if (isPlaying) (0.42f + amp * 0.55f).coerceAtMost(1f) else 0.22f)
-                }
+                    blendT < 0.5f -> androidx.compose.ui.graphics.lerp(
+                        CelestialGold,
+                        primaryGlow,
+                        blendT * 2f,
+                    )
+                    else -> androidx.compose.ui.graphics.lerp(
+                        primaryGlow,
+                        secondaryGlow,
+                        (blendT - 0.5f) * 2f,
+                    )
+                }.copy(alpha = if (isPlaying) (0.50f + amp * 0.50f).coerceAtMost(1f) else 0.26f)
                 drawLine(
                     color = barColor,
                     start = start,
@@ -894,7 +1010,7 @@ private fun ReactiveCoverVisualizer(
                 )
             }
 
-            // Rotating sweep halo border synced to cover palette
+            // Rotating sweep halo border locked directly around the cover edge
             rotate(haloAngle) {
                 drawArc(
                     brush = Brush.sweepGradient(
@@ -909,14 +1025,14 @@ private fun ReactiveCoverVisualizer(
                     startAngle = 0f,
                     sweepAngle = 360f,
                     useCenter = false,
-                    topLeft = Offset(size.width * 0.15f, size.height * 0.15f),
-                    size = androidx.compose.ui.geometry.Size(size.width * 0.70f, size.height * 0.70f),
+                    topLeft = Offset(cx - haloRadius, cy - haloRadius),
+                    size = androidx.compose.ui.geometry.Size(haloRadius * 2f, haloRadius * 2f),
                     style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
                 )
             }
         }
 
-        // Smooth continuous 360° rotating vinyl cover art
+        // Smooth continuous 360° rotating vinyl cover art (shares exact coverPulse scale!)
         TrackCoverArt(
             coverUri = coverUri,
             contentDescription = title,
@@ -924,7 +1040,7 @@ private fun ReactiveCoverVisualizer(
                 .fillMaxSize(0.64f)
                 .graphicsLayer {
                     rotationZ = vinylAngle
-                    val s = if (isPlaying) 1f + bassEnergy * 0.035f else 1f
+                    val s = if (isPlaying) 1f + bassEnergy * 0.032f else 1f
                     scaleX = s
                     scaleY = s
                 }

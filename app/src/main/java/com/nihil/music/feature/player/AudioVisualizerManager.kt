@@ -112,24 +112,26 @@ class AudioVisualizerManager @Inject constructor(
         val nextTargets = FloatArray(BAR_COUNT)
         var frameMax = 0f
 
+        // Map across ONLY the audible musical spectrum (~60 Hz - 9 kHz) so no bars sit dead in ultrasonic range
+        val usableBins = (bins * 0.48f).toInt().coerceIn(8, bins - 1)
+        val rawMags = FloatArray(usableBins)
+        for (b in 1 until usableBins) {
+            val re = fft[2 * b].toFloat()
+            val im = fft[2 * b + 1].toFloat()
+            rawMags[b] = hypot(re, im)
+        }
+
         // Compute weighted raw magnitudes with automatic gain control so quiet & loud songs both pop
         for (i in 0 until BAR_COUNT) {
-            val frac = i.toFloat() / BAR_COUNT
-            val startBin = (1 + (frac * frac) * (bins - 3)).toInt().coerceIn(1, bins - 2)
-            val endFrac = (i + 1).toFloat() / BAR_COUNT
-            val endBin = (1 + (endFrac * endFrac) * (bins - 2)).toInt().coerceIn(startBin + 1, bins - 1)
-
-            var magSum = 0f
-            var cnt = 0
-            for (b in startBin until endBin) {
-                val re = fft[2 * b].toFloat()
-                val im = fft[2 * b + 1].toFloat()
-                magSum += hypot(re, im)
-                cnt++
-            }
-            val rawMag = if (cnt > 0) magSum / cnt else 0f
-            // Tilt boost so mids & highs react dramatically alongside bass
-            val tiltBoost = 1.0f + frac * 3.1f
+            val frac = i.toFloat() / (BAR_COUNT - 1).coerceAtLeast(1)
+            val fPos = 1f + frac * (usableBins - 2).coerceAtLeast(1)
+            val b0 = fPos.toInt().coerceIn(1, usableBins - 1)
+            val b1 = (b0 + 1).coerceIn(1, usableBins - 1)
+            val t = fPos - b0
+            // Linear interpolation between adjacent FFT bins prevents blocky flat steps
+            val rawMag = rawMags[b0] * (1f - t) + rawMags[b1] * t
+            // Stronger tilt boost so mids & highs on the sides stay lively and match bass peaks
+            val tiltBoost = 1.0f + frac * 3.0f
             val weighted = rawMag * tiltBoost
             if (weighted > frameMax) frameMax = weighted
             nextTargets[i] = weighted
@@ -137,22 +139,22 @@ class AudioVisualizerManager @Inject constructor(
 
         // Smooth AGC peak tracker (fast rise on drops, gentle fall)
         runningPeak = if (frameMax > runningPeak) {
-            runningPeak + (frameMax - runningPeak) * 0.45f
+            runningPeak + (frameMax - runningPeak) * 0.48f
         } else {
-            (runningPeak * 0.985f).coerceAtLeast(18f)
+            (runningPeak * 0.985f).coerceAtLeast(16f)
         }
-        val denom = runningPeak.coerceAtLeast(16f)
+        val denom = runningPeak.coerceAtLeast(14f)
 
         for (i in 0 until BAR_COUNT) {
-            val linear = (nextTargets[i] / denom).coerceIn(0f, 1.25f)
-            // Soft noise gate + punchy contrast curve so peaks jump strongly & troughs drop cleanly
-            val gated = if (linear < 0.08f) 0f else (linear - 0.08f) / 0.92f
-            val curved = gated.coerceIn(0f, 1f).pow(0.72f).coerceIn(0.05f, 1f)
+            val linear = (nextTargets[i] / denom).coerceIn(0f, 1.35f)
+            // Soft noise gate + punchy contrast curve so peaks jump strongly & sides stay vibrant
+            val gated = if (linear < 0.04f) 0f else (linear - 0.04f) / 0.96f
+            val curved = gated.coerceIn(0f, 1f).pow(0.62f).coerceIn(0.12f, 1f)
             val prev = prevSmoothed[i]
             val smooth = if (curved > prev) {
-                prev + (curved - prev) * 0.80f
+                prev + (curved - prev) * 0.82f
             } else {
-                prev + (curved - prev) * 0.28f
+                prev + (curved - prev) * 0.30f
             }
             prevSmoothed[i] = smooth
             nextTargets[i] = smooth

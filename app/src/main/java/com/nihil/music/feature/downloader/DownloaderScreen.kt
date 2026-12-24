@@ -1,6 +1,7 @@
 package com.nihil.music.feature.downloader
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -190,37 +191,25 @@ fun DownloaderScreen(
 
                 Spacer(Modifier.height(10.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Button(
+                    onClick = viewModel::startDownload,
+                    enabled = !state.isLoadingPlaylist,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = ArcaneAmethyst),
                 ) {
-                    Button(
-                        onClick = viewModel::startDownload,
-                        enabled = !state.isLoadingPlaylist,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ArcaneAmethyst),
-                    ) {
-                        if (state.isLoadingPlaylist) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = StarlightWhite,
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Icon(Icons.Rounded.Download, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Скачать аудио", style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = { clipboard.getText()?.text?.let { viewModel.setUrl(it) } },
-                        modifier = Modifier.height(48.dp),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Icon(Icons.Rounded.ContentPaste, null, tint = CelestialGold, modifier = Modifier.size(18.dp))
+                    if (state.isLoadingPlaylist) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = StarlightWhite,
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(Icons.Rounded.Download, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Скачать аудио", style = MaterialTheme.typography.labelLarge)
                     }
                 }
 
@@ -233,22 +222,28 @@ fun DownloaderScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        // Supported platforms strip
+        // Subtle informational strip of supported platforms (non-interactive)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             listOf("YouTube", "YouTube Music", "VK Музыка", "SoundCloud", "TikTok", "Rutube", "MP3 / URL")
                 .forEach { label ->
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(ArcaneSurface.copy(alpha = 0.72f))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.035f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = MistLavender)
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DuskSlate.copy(alpha = 0.90f),
+                        )
                     }
                 }
         }
@@ -465,17 +460,45 @@ private fun DownloadJobCard(
                 )
             } else if (isFailed) {
                 if (!job.errorMessage.isNullOrBlank()) {
+                    var showDetails by remember(job.id, job.errorMessage) { mutableStateOf(false) }
+                    val (friendlySummary, hasExtraDetails) = remember(job.errorMessage) {
+                        summarizeDownloadError(job.errorMessage)
+                    }
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.ErrorOutline, null, tint = CrimsonAlert, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = job.errorMessage,
+                            text = friendlySummary,
                             style = MaterialTheme.typography.bodySmall,
                             color = CrimsonAlert,
-                            maxLines = 4,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                    }
+                    if (hasExtraDetails) {
+                        Text(
+                            text = if (showDetails) "Скрыть ▴" else "Подробнее ▾",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DuskSlate,
+                            modifier = Modifier
+                                .padding(start = 21.dp, top = 2.dp)
+                                .clickable { showDetails = !showDetails },
+                        )
+                        if (showDetails) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = job.errorMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MistLavender.copy(alpha = 0.78f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(VoidObsidian.copy(alpha = 0.55f))
+                                    .padding(8.dp),
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -512,6 +535,30 @@ private fun DownloadJobCard(
             }
         }
     }
+}
+
+private fun summarizeDownloadError(raw: String): Pair<String, Boolean> {
+    val lower = raw.lowercase()
+    val short = when {
+        lower.contains("remixsid") || lower.contains("войдите в аккаунт vk") || lower.contains("повторный вход") ->
+            "Нужна авторизация в VK (Настройки → VK Музыка)"
+        lower.contains("bad_hash") ->
+            "Ключ трека VK устарел — нажмите «Повторить» или добавьте ссылку заново"
+        lower.contains("vk не отдал поток") || lower.contains("rawurl=empty") ->
+            "VK не отдал аудиопоток — проверьте вход или повторите позже"
+        lower.contains("не робот") || lower.contains("not a bot") || lower.contains("login_required") ->
+            "YouTube запросил проверку «не робот» — смените VPN"
+        lower.contains("возрастным ограничением") || lower.contains("confirm your age") ->
+            "Видео с возрастным ограничением (требуется вход)"
+        lower.contains("недоступно") || lower.contains("unavailable") || lower.contains("private") ->
+            "Трек или видео недоступны / скрыты"
+        lower.contains("timed out") || lower.contains("нет ответа") || lower.contains("resolve host") ->
+            "Нет ответа от сайта — проверьте интернет или VPN"
+        raw.length > 88 || raw.contains("{") || raw.contains("uid=") || raw.contains("http") ->
+            "Не удалось скачать — нажмите «Подробнее»"
+        else -> return raw to false
+    }
+    return short to (short != raw)
 }
 
 @Composable
