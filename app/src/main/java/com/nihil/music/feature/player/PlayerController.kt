@@ -391,17 +391,35 @@ class PlayerController @Inject constructor(
     fun closeFullPlayer() = _state.update { it.copy(isFullPlayerVisible = false) }
 
     fun notifyTrackUpdated(track: TrackEntity) {
+        val prev = trackCache[track.id] ?: _state.value.currentTrack?.takeIf { it.id == track.id }
+        val metadataChanged = prev == null ||
+            prev.title != track.title ||
+            prev.artist != track.artist ||
+            prev.album != track.album ||
+            prev.coverUri != track.coverUri
+
         trackCache[track.id] = track
-        _state.update { prev ->
-            prev.copy(
-                currentTrack = if (prev.currentTrack?.id == track.id) track else prev.currentTrack,
-                queue = prev.queue.map { if (it.id == track.id) track else it },
+        _state.update { state ->
+            state.copy(
+                currentTrack = if (state.currentTrack?.id == track.id) track else state.currentTrack,
+                queue = state.queue.map { if (it.id == track.id) track else it },
             )
         }
-        val mc = controller ?: return
-        val idx = (0 until mc.mediaItemCount).firstOrNull { mc.getMediaItemAt(it).mediaId == track.id.toString() }
-        if (idx != null) {
-            mc.replaceMediaItem(idx, track.toMediaItem())
+
+        // Only push updates to Media3 when title/artist/album/cover actually changed (not on favorite toggle!),
+        // and ALWAYS access MediaController on the Main thread to prevent wrong-thread crashes.
+        if (!metadataChanged) return
+        scope.launch(Dispatchers.IO) {
+            val item = track.toMediaItem()
+            kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                val mc = controller ?: return@withContext
+                val idx = (0 until mc.mediaItemCount).firstOrNull {
+                    mc.getMediaItemAt(it).mediaId == track.id.toString()
+                }
+                if (idx != null) {
+                    mc.replaceMediaItem(idx, item)
+                }
+            }
         }
     }
 
