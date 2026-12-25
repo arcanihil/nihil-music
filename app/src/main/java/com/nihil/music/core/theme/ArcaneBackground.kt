@@ -50,13 +50,13 @@ fun ArcaneBackground(
 ) {
     val motes = remember {
         val rng = Random(42)
-        val tints = listOf(StarlightWhite, ArcaneAmethystGlow, AstralCyanSoft, CelestialGoldBright)
-        List(26) {
+        val tints = listOf(StarlightWhite, AstralCyanSoft, ArcaneAmethystGlow)
+        List(16) {
             StarMote(
                 xFraction = rng.nextFloat(),
                 yFraction = rng.nextFloat(),
-                radiusDp = 0.8f + rng.nextFloat() * 1.4f,
-                alpha = 0.22f + rng.nextFloat() * 0.42f,
+                radiusDp = 0.7f + rng.nextFloat() * 1.1f,
+                alpha = 0.14f + rng.nextFloat() * 0.28f,
                 tint = tints[rng.nextInt(tints.size)],
             )
         }
@@ -76,12 +76,12 @@ fun ArcaneBackground(
                 val topCenter = Offset(w * 0.24f, h * 0.12f)
                 val bottomCenter = Offset(w * 0.82f, h * 0.78f)
                 val topBrush = Brush.radialGradient(
-                    colors = listOf(primaryGlow.copy(alpha = 0.24f), Color.Transparent),
+                    colors = listOf(primaryGlow.copy(alpha = 0.20f), Color.Transparent),
                     center = topCenter,
                     radius = w * 0.90f,
                 )
                 val bottomBrush = Brush.radialGradient(
-                    colors = listOf(secondaryGlow.copy(alpha = 0.16f), Color.Transparent),
+                    colors = listOf(secondaryGlow.copy(alpha = 0.12f), Color.Transparent),
                     center = bottomCenter,
                     radius = w * 0.82f,
                 )
@@ -118,15 +118,14 @@ fun ArcaneGlassCard(
     val borderBrush = if (accentBorder) {
         Brush.linearGradient(
             colors = listOf(
-                ArcaneAmethystGlow.copy(alpha = 0.55f),
-                AstralCyan.copy(alpha = 0.30f),
-                CelestialGold.copy(alpha = 0.25f),
+                ArcaneAmethystGlow.copy(alpha = 0.48f),
+                AstralCyan.copy(alpha = 0.18f),
             ),
         )
     } else {
         Brush.linearGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.14f),
+                Color.White.copy(alpha = 0.09f),
                 ArcaneAmethyst.copy(alpha = 0.14f),
                 Color.Transparent,
             ),

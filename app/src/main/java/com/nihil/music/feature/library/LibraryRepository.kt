@@ -83,6 +83,41 @@ class LibraryRepository @Inject constructor(
             trackDao.getById(id)
         }
 
+    data class ArtistGroupInfo(
+        val name: String,
+        val trackCount: Int,
+    )
+
+    suspend fun getArtistGroups(): List<ArtistGroupInfo> = withContext(Dispatchers.IO) {
+        trackDao.getAll()
+            .map { it.artist.trim() }
+            .filter { it.isNotBlank() }
+            .groupBy { it }
+            .map { (name, list) -> ArtistGroupInfo(name = name, trackCount = list.size) }
+            .sortedWith(compareByDescending<ArtistGroupInfo> { it.trackCount }.thenBy { it.name.lowercase() })
+    }
+
+    /**
+     * Merges multiple artist spellings into a single target artist name across all tracks in the library.
+     * Both Media Library and Statistics update immediately.
+     */
+    suspend fun mergeArtists(sourceNames: Set<String>, targetName: String): Int = withContext(Dispatchers.IO) {
+        val cleanTarget = targetName.trim()
+        if (cleanTarget.isBlank() || sourceNames.isEmpty()) return@withContext 0
+        val ruLocale = java.util.Locale.forLanguageTag("ru-RU")
+        val normalizedSources = sourceNames.map { it.trim().lowercase(ruLocale) }.toSet()
+        val all = trackDao.getAll()
+        var updated = 0
+        for (track in all) {
+            val norm = track.artist.trim().lowercase(ruLocale)
+            if (norm in normalizedSources && track.artist != cleanTarget) {
+                trackDao.updateMetadata(track.id, track.title, cleanTarget, track.album)
+                updated++
+            }
+        }
+        updated
+    }
+
     /**
      * Saves a user-picked image as a resized offline JPEG cover (<=800px) and updates the track record.
      */

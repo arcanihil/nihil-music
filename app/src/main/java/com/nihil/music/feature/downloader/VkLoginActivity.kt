@@ -51,7 +51,7 @@ class VkLoginActivity : ComponentActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0A0B14"))
+            setBackgroundColor(Color.parseColor("#070D0E"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -73,11 +73,11 @@ class VkLoginActivity : ComponentActivity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#111324"))
+            setBackgroundColor(Color.parseColor("#0C1618"))
             setPadding(8.dp(), 10.dp(), 8.dp(), 8.dp())
         }
 
-        val backBtn = makePillButton("←", "#1E2240", "#F3F0FF", 16f) {
+        val backBtn = makePillButton("←", "#172A2E", "#EAF4F3", 16f) {
             if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else finish()
         }
         val titleBlock = LinearLayout(this).apply {
@@ -87,20 +87,20 @@ class VkLoginActivity : ComponentActivity() {
         }
         val titleView = TextView(this).apply {
             text = "Вход в VK"
-            setTextColor(Color.parseColor("#F3F0FF"))
+            setTextColor(Color.parseColor("#EAF4F3"))
             textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
         }
         statusView = TextView(this).apply {
             text = "Войди по номеру/коду, затем нажми «Сохранить»"
-            setTextColor(Color.parseColor("#B8B2D1"))
+            setTextColor(Color.parseColor("#9EB5B3"))
             textSize = 12f
             maxLines = 2
         }
         titleBlock.addView(titleView)
         titleBlock.addView(statusView)
 
-        val closeBtn = makePillButton("✕", "#1E2240", "#F3F0FF", 15f) { finish() }
+        val closeBtn = makePillButton("✕", "#172A2E", "#EAF4F3", 15f) { finish() }
         header.addView(backBtn)
         header.addView(titleBlock)
         header.addView(closeBtn)
@@ -109,16 +109,16 @@ class VkLoginActivity : ComponentActivity() {
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#111324"))
+            setBackgroundColor(Color.parseColor("#0C1618"))
             setPadding(10.dp(), 0, 10.dp(), 8.dp())
         }
-        val vkLoginBtn = makePillButton("VK Вход", "#272B4D", "#F3F0FF", 12f) {
+        val vkLoginBtn = makePillButton("VK Вход", "#153035", "#EAF4F3", 12f) {
             webView.loadUrl("https://m.vk.com/login")
         }
-        val vkIdBtn = makePillButton("VK ID", "#272B4D", "#F3F0FF", 12f) {
+        val vkIdBtn = makePillButton("VK ID", "#153035", "#EAF4F3", 12f) {
             webView.loadUrl("https://id.vk.com/auth")
         }
-        val switchBtn = makePillButton("Сменить", "#272B4D", "#E6C27A", 12f) {
+        val switchBtn = makePillButton("Сменить", "#153035", "#D9C08C", 12f) {
             val cm = CookieManager.getInstance()
             cm.removeAllCookies {
                 cm.flush()
@@ -126,12 +126,12 @@ class VkLoginActivity : ComponentActivity() {
                 sessionDetected = false
                 updateSaveButton()
                 statusView.text = "Cookies очищены — войди заново"
-                statusView.setTextColor(Color.parseColor("#B8B2D1"))
+                statusView.setTextColor(Color.parseColor("#9EB5B3"))
                 webView.clearCache(true)
                 webView.loadUrl("https://m.vk.com/login")
             }
         }
-        val manualBtn = makePillButton("Cookies", "#272B4D", "#38BDF8", 12f) {
+        val manualBtn = makePillButton("Cookies", "#153035", "#4FD1C5", 12f) {
             showManualCookiesDialog()
         }
         listOf(vkLoginBtn, vkIdBtn, switchBtn, manualBtn).forEach { btn ->
@@ -145,7 +145,7 @@ class VkLoginActivity : ComponentActivity() {
 
         // Full-width save bar
         val saveContainer = LinearLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#111324"))
+            setBackgroundColor(Color.parseColor("#0C1618"))
             setPadding(10.dp(), 0, 10.dp(), 10.dp())
         }
         saveBtn = Button(this).apply {
@@ -305,9 +305,9 @@ class VkLoginActivity : ComponentActivity() {
     private fun updateSaveButton() {
         val dp = resources.displayMetrics.density
         saveBtn.text = if (sessionDetected) "✓ Сохранить вход" else "Сохранить сессию"
-        saveBtn.setTextColor(Color.parseColor(if (sessionDetected) "#0A0B14" else "#F3F0FF"))
+        saveBtn.setTextColor(Color.parseColor(if (sessionDetected) "#070D0E" else "#EAF4F3"))
         saveBtn.background = GradientDrawable().apply {
-            setColor(Color.parseColor(if (sessionDetected) "#34D399" else "#8B5CF6"))
+            setColor(Color.parseColor(if (sessionDetected) "#34D399" else "#147D7B"))
             cornerRadius = 12 * dp
         }
     }

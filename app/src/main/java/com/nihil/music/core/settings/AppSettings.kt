@@ -54,6 +54,7 @@ data class UserPreferences(
     val vkUserName: String = "",
     val lastPlayedTrackId: Long = -1L,
     val lastPlayedPositionMs: Long = 0L,
+    val lastQueueIds: List<Long> = emptyList(),
     val playbackSpeed: Float = 1.0f,
     val showStarsBackground: Boolean = true,
 )
@@ -72,6 +73,7 @@ class AppSettings @Inject constructor(
         val VK_COOKIES_ENC = stringPreferencesKey("vk_cookies_enc")
         val LAST_TRACK_ID = longPreferencesKey("last_track_id")
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
+        val LAST_QUEUE_IDS = stringPreferencesKey("last_queue_ids")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val SHOW_STARS = booleanPreferencesKey("show_stars")
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
@@ -100,6 +102,10 @@ class AppSettings @Inject constructor(
         val qual = prefs[Keys.AUDIO_QUALITY]?.let { raw ->
             AudioQuality.entries.firstOrNull { it.name == raw }
         } ?: AudioQuality.BEST
+        val queueIds = prefs[Keys.LAST_QUEUE_IDS]
+            ?.split(",")
+            ?.mapNotNull { it.trim().toLongOrNull() }
+            ?: emptyList()
         UserPreferences(
             audioFormat = fmt,
             audioQuality = qual,
@@ -109,6 +115,7 @@ class AppSettings @Inject constructor(
             vkUserName = prefs[Keys.VK_USER_NAME] ?: "",
             lastPlayedTrackId = prefs[Keys.LAST_TRACK_ID] ?: -1L,
             lastPlayedPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
+            lastQueueIds = queueIds,
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
             showStarsBackground = prefs[Keys.SHOW_STARS] ?: true,
         )
@@ -138,10 +145,17 @@ class AppSettings @Inject constructor(
         context.nihilDataStore.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.5f, 2.0f) }
     }
 
-    suspend fun saveLastPlayback(trackId: Long, positionMs: Long) {
+    suspend fun saveLastPlayback(
+        trackId: Long,
+        positionMs: Long,
+        queueIds: List<Long>? = null,
+    ) {
         context.nihilDataStore.edit {
             it[Keys.LAST_TRACK_ID] = trackId
             it[Keys.LAST_POSITION_MS] = positionMs.coerceAtLeast(0L)
+            if (queueIds != null) {
+                it[Keys.LAST_QUEUE_IDS] = queueIds.take(250).joinToString(",")
+            }
         }
     }
 

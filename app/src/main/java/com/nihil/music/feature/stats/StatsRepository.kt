@@ -100,7 +100,39 @@ class StatsRepository @Inject constructor(
         val sessions = statsDao.getAllSessions().filter { it.startedAt in fromMs until toMs }
         val buckets = buildBuckets(period, fromMs, toMs, sessions)
         val topTracks = statsDao.getTopTracks(fromMs, toMs, limit = 10)
-        val topArtists = statsDao.getTopArtists(fromMs, toMs, limit = 8)
+        // Group artists case-insensitively in Kotlin because SQLite LOWER() is ASCII-only (misses Cyrillic like Арктида/АрктидА!)
+        val trackMap = trackDao.getAll().associateBy { it.id }
+        data class ArtistAgg(
+            val nameCounts: MutableMap<String, Int> = mutableMapOf(),
+            var playCount: Int = 0,
+            var totalMs: Long = 0L,
+            val uniqueIds: MutableSet<Long> = mutableSetOf(),
+        )
+        val artistAggMap = mutableMapOf<String, ArtistAgg>()
+        for (s in sessions) {
+            if (s.listenedMs <= 0L) continue
+            val track = trackMap[s.trackId] ?: continue
+            val rawName = track.artist.trim().ifBlank { "Неизвестный исполнитель" }
+            val key = rawName.lowercase(ruLocale)
+            val agg = artistAggMap.getOrPut(key) { ArtistAgg() }
+            agg.nameCounts[rawName] = (agg.nameCounts[rawName] ?: 0) + 1
+            if (s.countedAsPlay) agg.playCount++
+            agg.totalMs += s.listenedMs
+            agg.uniqueIds += s.trackId
+        }
+        val topArtists = artistAggMap.values
+            .filter { it.totalMs > 0L }
+            .map { agg ->
+                val displayName = agg.nameCounts.maxByOrNull { it.value }?.key ?: "Неизвестный исполнитель"
+                TopArtistStat(
+                    artist = displayName,
+                    playCount = agg.playCount,
+                    totalListenedMs = agg.totalMs,
+                    uniqueTracks = agg.uniqueIds.size,
+                )
+            }
+            .sortedWith(compareByDescending<TopArtistStat> { it.totalListenedMs }.thenByDescending { it.playCount })
+            .take(10)
         val streak = calculateStreakDays(today)
 
         StatsSnapshot(

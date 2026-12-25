@@ -26,6 +26,7 @@ data class SettingsUiState(
     val prefs: UserPreferences = UserPreferences(),
     val isUpdatingEngine: Boolean = false,
     val isCleaningDuplicates: Boolean = false,
+    val availableArtists: List<LibraryRepository.ArtistGroupInfo> = emptyList(),
     val statusMessage: String? = null,
 )
 
@@ -40,18 +41,21 @@ class SettingsViewModel @Inject constructor(
 
     private val _isUpdating = MutableStateFlow(false)
     private val _isCleaning = MutableStateFlow(false)
+    private val _artists = MutableStateFlow<List<LibraryRepository.ArtistGroupInfo>>(emptyList())
     private val _statusMsg = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<SettingsUiState> = combine(
         appSettings.preferences,
         _isUpdating,
         _isCleaning,
+        _artists,
         _statusMsg,
-    ) { prefs, updating, cleaning, msg ->
+    ) { prefs, updating, cleaning, artists, msg ->
         SettingsUiState(
             prefs = prefs,
             isUpdatingEngine = updating,
             isCleaningDuplicates = cleaning,
+            availableArtists = artists,
             statusMessage = msg,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
@@ -174,6 +178,30 @@ class SettingsViewModel @Inject constructor(
                     _statusMsg.value = "Ошибка при удалении копий: ${err.localizedMessage}"
                 }
             _isCleaning.value = false
+        }
+    }
+
+    fun loadArtistsForMerge() {
+        viewModelScope.launch {
+            _artists.value = libraryRepository.getArtistGroups()
+        }
+    }
+
+    fun mergeArtists(sourceNames: Set<String>, targetName: String) {
+        if (sourceNames.isEmpty() || targetName.isBlank()) return
+        viewModelScope.launch {
+            runCatching { libraryRepository.mergeArtists(sourceNames, targetName) }
+                .onSuccess { count ->
+                    _statusMsg.value = if (count > 0) {
+                        "Объединено треков: $count → «${targetName.trim()}»"
+                    } else {
+                        "Выбранные авторы уже используют имя «${targetName.trim()}»"
+                    }
+                    _artists.value = libraryRepository.getArtistGroups()
+                }
+                .onFailure { err ->
+                    _statusMsg.value = "Ошибка объединения: ${err.localizedMessage}"
+                }
         }
     }
 

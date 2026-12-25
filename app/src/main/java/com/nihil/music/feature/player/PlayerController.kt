@@ -22,8 +22,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -74,6 +76,7 @@ class PlayerController @Inject constructor(
                     attachListener(mc)
                     syncFromController(mc)
                     startProgressTicker()
+                    restoreLastPlaybackIfIdle(mc)
                 }
             },
             MoreExecutors.directExecutor(),
@@ -200,6 +203,54 @@ class PlayerController @Inject constructor(
         }
     }
 
+    private fun restoreLastPlaybackIfIdle(mc: MediaController) {
+        if (mc.mediaItemCount > 0 || mc.isPlaying) return
+        scope.launch(Dispatchers.IO) {
+            val prefs = runCatching { appSettings.preferences.first() }.getOrNull() ?: return@launch
+            val savedTrackId = prefs.lastPlayedTrackId
+            if (savedTrackId <= 0L) return@launch
+
+            val allById = trackDao.getAll().associateBy { it.id }
+            val restoredQueue = prefs.lastQueueIds
+                .mapNotNull { allById[it] }
+                .filter { !isUriMissing(it) }
+                .ifEmpty {
+                    listOfNotNull(allById[savedTrackId]?.takeIf { !isUriMissing(it) })
+                }
+            if (restoredQueue.isEmpty()) return@launch
+
+            val startIndex = restoredQueue.indexOfFirst { it.id == savedTrackId }.coerceAtLeast(0)
+            val targetTrack = restoredQueue[startIndex]
+            val maxSafePos = if (targetTrack.durationMs > 2_000L) targetTrack.durationMs - 1_500L else Long.MAX_VALUE
+            val savedPos = prefs.lastPlayedPositionMs.coerceIn(0L, maxSafePos)
+            val mediaItems = restoredQueue.map { it.toMediaItem() }
+
+            withContext(Dispatchers.Main.immediate) {
+                if (mc.mediaItemCount > 0 || mc.isPlaying) return@withContext
+                restoredQueue.forEach { trackCache[it.id] = it }
+                _state.update {
+                    it.copy(
+                        currentTrack = targetTrack,
+                        queue = restoredQueue,
+                        currentIndex = startIndex,
+                        positionMs = savedPos,
+                        durationMs = targetTrack.durationMs,
+                        isPlaying = false,
+                    )
+                }
+                mc.setMediaItems(mediaItems, startIndex, savedPos)
+                mc.prepare()
+            }
+        }
+    }
+
+    private fun persistQueueSnapshot(trackId: Long, positionMs: Long, queue: List<TrackEntity>) {
+        val ids = queue.map { it.id }
+        scope.launch(Dispatchers.IO) {
+            runCatching { appSettings.saveLastPlayback(trackId, positionMs, ids) }
+        }
+    }
+
     private fun startProgressTicker() {
         progressJob?.cancel()
         progressJob = scope.launch {
@@ -246,6 +297,7 @@ class PlayerController @Inject constructor(
         mc.setMediaItems(items, startIndex, startPositionMs)
         mc.prepare()
         mc.play()
+        persistQueueSnapshot(track.id, startPositionMs, effectiveQueue)
     }
 
     fun addToQueue(track: TrackEntity) {
@@ -256,7 +308,9 @@ class PlayerController @Inject constructor(
             return
         }
         mc.addMediaItem(track.toMediaItem())
-        _state.update { it.copy(queue = it.queue + track) }
+        val updated = _state.value.queue + track
+        _state.update { it.copy(queue = updated) }
+        _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _state.value.positionMs, updated) }
     }
 
     fun playNext(track: TrackEntity) {
@@ -272,6 +326,7 @@ class PlayerController @Inject constructor(
             add(insertIndex.coerceAtMost(size), track)
         }
         _state.update { it.copy(queue = updatedQueue) }
+        _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _state.value.positionMs, updatedQueue) }
     }
 
     fun removeFromQueue(index: Int) {
@@ -281,6 +336,7 @@ class PlayerController @Inject constructor(
         mc.removeMediaItem(index)
         val updated = currentQueue.toMutableList().apply { removeAt(index) }
         _state.update { it.copy(queue = updated, currentIndex = mc.currentMediaItemIndex) }
+        _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _state.value.positionMs, updated) }
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
@@ -293,6 +349,7 @@ class PlayerController @Inject constructor(
             add(toIndex, item)
         }
         _state.update { it.copy(queue = updated, currentIndex = mc.currentMediaItemIndex) }
+        _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _state.value.positionMs, updated) }
     }
 
     fun togglePlayPause() {

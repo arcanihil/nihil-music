@@ -136,7 +136,7 @@ fun MiniPlayerBar(
             .clickable(onClick = onExpand),
         shape = RoundedCornerShape(18.dp),
         accentBorder = true,
-        backgroundColor = Color(0xFF14172B),
+        backgroundColor = Color(0xFF0D181B),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // Glowing progress filament along top edge

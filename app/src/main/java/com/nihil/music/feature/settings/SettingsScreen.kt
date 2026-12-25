@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,16 +32,20 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -70,6 +76,7 @@ import com.nihil.music.core.theme.MidnightIndigo
 import com.nihil.music.core.theme.MistLavender
 import com.nihil.music.core.theme.StarlightWhite
 import com.nihil.music.feature.downloader.VkLoginActivity
+import com.nihil.music.feature.library.LibraryRepository
 
 @Composable
 fun SettingsScreen(
@@ -78,6 +85,7 @@ fun SettingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showAboutDialog by remember { mutableStateOf(false) }
+    var showMergeArtistsDialog by remember { mutableStateOf(false) }
 
     val vkLoginLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -352,6 +360,17 @@ fun SettingsScreen(
                             Text("Удалить копии")
                         }
                     }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.loadArtistsForMerge()
+                            showMergeArtistsDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.MergeType, null, tint = CelestialGold, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Объединить авторов")
+                    }
                 }
             }
         }
@@ -415,9 +434,111 @@ fun SettingsScreen(
         }
     }
 
+    if (showMergeArtistsDialog) {
+        MergeArtistsDialog(
+            artists = state.availableArtists,
+            onDismiss = { showMergeArtistsDialog = false },
+            onMerge = { sources, target ->
+                viewModel.mergeArtists(sources, target)
+                showMergeArtistsDialog = false
+            },
+        )
+    }
+
     if (showAboutDialog) {
         AboutAppDialog(onDismiss = { showAboutDialog = false })
     }
+}
+
+@Composable
+private fun MergeArtistsDialog(
+    artists: List<LibraryRepository.ArtistGroupInfo>,
+    onDismiss: () -> Unit,
+    onMerge: (Set<String>, String) -> Unit,
+) {
+    val selected = remember(artists) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    var targetName by remember(artists) { mutableStateOf("") }
+    val selectedNames = selected.filterValues { it }.keys
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MidnightIndigo,
+        title = { Text("Объединить авторов", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            if (artists.size < 2) {
+                Text("В медиатеке пока недостаточно авторов для объединения.", color = MistLavender)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Выберите два или более имени (например, «Арктида» и «АрктидА») и укажите итоговое название:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MistLavender,
+                    )
+                    OutlinedTextField(
+                        value = targetName,
+                        onValueChange = { targetName = it },
+                        label = { Text("Итоговое имя автора") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    LazyColumn(modifier = Modifier.height(260.dp)) {
+                        items(artists.size) { idx ->
+                            val item = artists[idx]
+                            val checked = selected[item.name] == true
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val next = !checked
+                                        selected[item.name] = next
+                                        if (next && targetName.isBlank()) {
+                                            targetName = item.name
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { isChecked ->
+                                        selected[item.name] = isChecked
+                                        if (isChecked && targetName.isBlank()) {
+                                            targetName = item.name
+                                        }
+                                    },
+                                    colors = CheckboxDefaults.colors(checkedColor = ArcaneAmethyst),
+                                )
+                                Text(
+                                    text = item.name,
+                                    color = StarlightWhite,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "${item.trackCount}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MistLavender,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (artists.size >= 2) {
+                Button(
+                    onClick = { onMerge(selectedNames, targetName) },
+                    enabled = selectedNames.size >= 2 && targetName.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = ArcaneAmethyst),
+                ) {
+                    Text("Объединить")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        },
+    )
 }
 
 @Composable

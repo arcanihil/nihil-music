@@ -337,7 +337,7 @@ private fun ArcaneBottomNavBar(
             .fillMaxWidth()
             .padding(horizontal = 12.dp),
         shape = RoundedCornerShape(22.dp),
-        backgroundColor = Color(0xFF101222),
+        backgroundColor = Color(0xFF0A1315),
     ) {
         Row(
             modifier = Modifier

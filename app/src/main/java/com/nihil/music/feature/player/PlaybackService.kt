@@ -312,8 +312,22 @@ class PlaybackService : MediaLibraryService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
         mediaLibrarySession
 
+    private fun savePlaybackPositionNow(currentPlayer: Player?) {
+        currentPlayer ?: return
+        val trackId = currentPlayer.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        if (trackId <= 0L) return
+        val pos = currentPlayer.currentPosition.coerceAtLeast(0L)
+        val queueIds = (0 until currentPlayer.mediaItemCount)
+            .mapNotNull { currentPlayer.getMediaItemAt(it).mediaId.toLongOrNull() }
+            .take(250)
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { appSettings.saveLastPlayback(trackId, pos, queueIds.ifEmpty { null }) }
+        }
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         val currentPlayer = mediaLibrarySession?.player
+        savePlaybackPositionNow(currentPlayer)
         if (currentPlayer == null || !currentPlayer.playWhenReady || currentPlayer.mediaItemCount == 0) {
             playbackTracker.flush()
             stopSelf()
@@ -321,6 +335,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        savePlaybackPositionNow(mediaLibrarySession?.player)
         playbackTracker.flush()
         equalizerManager.release()
         visualizerManager.release()

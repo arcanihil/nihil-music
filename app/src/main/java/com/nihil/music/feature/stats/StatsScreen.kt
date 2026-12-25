@@ -492,8 +492,16 @@ private fun TopArtistRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val mod100 = item.uniqueTracks % 100
+                    val mod10 = item.uniqueTracks % 10
+                    val trackWord = when {
+                        mod100 in 11..14 -> "треков"
+                        mod10 == 1 -> "трек"
+                        mod10 in 2..4 -> "трека"
+                        else -> "треков"
+                    }
                     Text(
-                        text = "${item.uniqueTracks} треков • ${item.playCount} прослуш.",
+                        text = "${item.uniqueTracks} $trackWord • ${item.playCount} прослуш.",
                         style = MaterialTheme.typography.bodySmall,
                         color = DuskSlate,
                     )
