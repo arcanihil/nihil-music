@@ -1,12 +1,15 @@
 package com.nihil.music.feature.library
 
+import android.app.RecoverableSecurityException
 import android.content.ContentUris
 import android.content.Context
+import android.content.IntentSender
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.nihil.music.core.database.PlaylistDao
@@ -191,10 +194,109 @@ class LibraryRepository @Inject constructor(
         playlistId
     }
 
+    sealed interface DeleteFromDeviceResult {
+        data object Deleted : DeleteFromDeviceResult
+        data class NeedsConfirmation(val intentSender: IntentSender) : DeleteFromDeviceResult
+        data class Failed(val reason: String) : DeleteFromDeviceResult
+    }
+
     suspend fun deleteTrack(track: TrackEntity, deleteFile: Boolean = false) = withContext(Dispatchers.IO) {
         trackDao.deleteById(track.id)
         if (deleteFile && !track.filePath.isNullOrBlank()) {
             runCatching { File(track.filePath).delete() }
+        }
+    }
+
+    /**
+     * Deletes a track file from device storage using Android Scoped Storage APIs safely.
+     * On Android 11+ (API 30+), returns [DeleteFromDeviceResult.NeedsConfirmation] when the system
+     * requires explicit user approval via [MediaStore.createDeleteRequest].
+     */
+    suspend fun deleteTrackFromDevice(track: TrackEntity): DeleteFromDeviceResult = withContext(Dispatchers.IO) {
+        val rawUri = track.uri
+        if (rawUri.startsWith("file://")) {
+            val path = runCatching { Uri.parse(rawUri).path }.getOrNull() ?: track.filePath
+            if (path.isNullOrBlank()) {
+                finishTrackDbDeletion(track)
+                return@withContext DeleteFromDeviceResult.Deleted
+            }
+            val file = File(path)
+            val ok = !file.exists() || runCatching { file.delete() }.getOrDefault(false)
+            if (ok) {
+                runCatching {
+                    MediaScannerConnection.scanFile(context, arrayOf(path), null, null)
+                }
+                finishTrackDbDeletion(track)
+                return@withContext DeleteFromDeviceResult.Deleted
+            }
+            return@withContext DeleteFromDeviceResult.Failed("Не удалось удалить файл")
+        }
+
+        if (rawUri.startsWith("content://")) {
+            val parsed = runCatching { Uri.parse(rawUri) }.getOrNull()
+                ?: return@withContext DeleteFromDeviceResult.Failed("Некорректный адрес файла")
+
+            // If file is already gone from device storage, just clean up DB
+            if (!isTrackFileAccessible(track)) {
+                finishTrackDbDeletion(track)
+                return@withContext DeleteFromDeviceResult.Deleted
+            }
+
+            try {
+                val rows = context.contentResolver.delete(parsed, null, null)
+                if (rows > 0) {
+                    finishTrackDbDeletion(track)
+                    return@withContext DeleteFromDeviceResult.Deleted
+                }
+            } catch (sec: SecurityException) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    return@withContext runCatching {
+                        val pi = MediaStore.createDeleteRequest(context.contentResolver, listOf(parsed))
+                        DeleteFromDeviceResult.NeedsConfirmation(pi.intentSender)
+                    }.getOrElse {
+                        DeleteFromDeviceResult.Failed(it.localizedMessage ?: "Нет доступа на удаление")
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sec is RecoverableSecurityException) {
+                    return@withContext DeleteFromDeviceResult.NeedsConfirmation(
+                        sec.userAction.actionIntent.intentSender,
+                    )
+                }
+                return@withContext DeleteFromDeviceResult.Failed("Нет разрешения на удаление файла")
+            }
+
+            // On Android 11+, delete() may return 0 instead of throwing for non-owned items
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                return@withContext runCatching {
+                    val pi = MediaStore.createDeleteRequest(context.contentResolver, listOf(parsed))
+                    DeleteFromDeviceResult.NeedsConfirmation(pi.intentSender)
+                }.getOrElse {
+                    DeleteFromDeviceResult.Failed(it.localizedMessage ?: "Не удалось запросить удаление")
+                }
+            }
+
+            // Fallback to direct file deletion on older Android versions
+            val fp = track.filePath
+            if (!fp.isNullOrBlank()) {
+                val f = File(fp)
+                if (!f.exists() || runCatching { f.delete() }.getOrDefault(false)) {
+                    runCatching { MediaScannerConnection.scanFile(context, arrayOf(fp), null, null) }
+                    finishTrackDbDeletion(track)
+                    return@withContext DeleteFromDeviceResult.Deleted
+                }
+            }
+            return@withContext DeleteFromDeviceResult.Failed("Не удалось удалить файл с телефона")
+        }
+
+        finishTrackDbDeletion(track)
+        DeleteFromDeviceResult.Deleted
+    }
+
+    suspend fun finishTrackDbDeletion(track: TrackEntity) = withContext(Dispatchers.IO) {
+        trackDao.deleteById(track.id)
+        // Remove any custom user cover belonging strictly to this track
+        runCatching {
+            val coversDir = File(context.filesDir, "covers")
+            coversDir.listFiles { f -> f.name.startsWith("custom_${track.id}_") }?.forEach { it.delete() }
         }
     }
 
@@ -389,39 +491,68 @@ class LibraryRepository @Inject constructor(
             }
         }
 
-        // 1) Deduplicate any existing rows in DB that point to the exact same filePath
-        // (e.g., file:// YT row + content:// WEB row created by MediaStore scan)
+        // 1) Deduplicate any existing rows in DB (same filePath AND same normalized song)
+        // without deleting physical files automatically during background scan.
         deduplicateExistingTracks()
+        removeDuplicateTracks(deletePhysicalFiles = false)
 
         if (found.isEmpty()) return@withContext 0
         val existingAll = trackDao.getAll()
-        val existingByUri = existingAll.associateBy { it.uri }
+        val existingByUri = existingAll.associateBy { it.uri }.toMutableMap()
         val existingByPath = existingAll.filter { !it.filePath.isNullOrBlank() }
-            .associateBy { normalizePath(it.filePath!!) }
+            .associateBy { normalizePath(it.filePath!!) }.toMutableMap()
+        val existingBySongKey = mutableMapOf<String, MutableList<TrackEntity>>()
+        existingAll.forEach { t ->
+            val sk = songDedupeKey(t)
+            if (sk != null) existingBySongKey.getOrPut(sk) { mutableListOf() } += t
+        }
         val toInsert = mutableListOf<TrackEntity>()
-        found.forEach { candidate ->
+        val pendingBySongKey = mutableMapOf<String, MutableList<TrackEntity>>()
+
+        // Prefer candidates with readable cover art so the richer copy wins if two files appear together
+        val orderedFound = found.sortedByDescending { if (!it.coverUri.isNullOrBlank()) 1 else 0 }
+        orderedFound.forEach { candidate ->
             val normPath = candidate.filePath?.let(::normalizePath)
-            val existing = existingByUri[candidate.uri] ?: normPath?.let { existingByPath[it] }
+            val sk = songDedupeKey(candidate)
+            val existingByExact = existingByUri[candidate.uri] ?: normPath?.let { existingByPath[it] }
+            val existingBySong = if (existingByExact == null && sk != null) {
+                existingBySongKey[sk]?.firstOrNull { isCompatibleDuration(it.durationMs, candidate.durationMs) }
+            } else null
+            val existing = existingByExact ?: existingBySong
+
             if (existing == null) {
-                toInsert += candidate
+                val alreadyQueued = sk != null &&
+                    pendingBySongKey[sk]?.any { isCompatibleDuration(it.durationMs, candidate.durationMs) } == true
+                if (!alreadyQueued) {
+                    toInsert += candidate
+                    if (sk != null) pendingBySongKey.getOrPut(sk) { mutableListOf() } += candidate
+                }
             } else {
                 val needArtistFix = existing.artist.isBlank() && candidate.artist.isNotBlank()
-                val needCoverCleanup = existing.coverUri != null &&
+                val needCoverCleanup = existingByExact != null &&
+                    existing.coverUri != null &&
                     existing.coverUri.startsWith("content://media/external/audio/albumart") &&
                     candidate.coverUri == null
-                val needBetterCover = existing.coverUri.isNullOrBlank() && !candidate.coverUri.isNullOrBlank()
+                val needBetterCover = !hasReadableCover(existing.coverUri) && hasReadableCover(candidate.coverUri)
                 if (needArtistFix || needCoverCleanup || needBetterCover) {
-                    trackDao.update(
-                        existing.copy(
-                            title = if (needArtistFix) candidate.title else existing.title,
-                            artist = if (needArtistFix) candidate.artist else existing.artist,
-                            coverUri = when {
-                                needCoverCleanup -> null
-                                needBetterCover -> candidate.coverUri
-                                else -> existing.coverUri
-                            },
-                        ),
+                    val upgraded = existing.copy(
+                        title = if (needArtistFix) candidate.title else existing.title,
+                        artist = if (needArtistFix) candidate.artist else existing.artist,
+                        coverUri = when {
+                            needCoverCleanup -> null
+                            needBetterCover -> candidate.coverUri
+                            else -> existing.coverUri
+                        },
                     )
+                    trackDao.update(upgraded)
+                    existingByUri[upgraded.uri] = upgraded
+                    upgraded.filePath?.let { existingByPath[normalizePath(it)] = upgraded }
+                    songDedupeKey(upgraded)?.let { k ->
+                        existingBySongKey[k]?.let { list ->
+                            val idx = list.indexOfFirst { it.id == upgraded.id }
+                            if (idx >= 0) list[idx] = upgraded
+                        }
+                    }
                 }
             }
         }
@@ -433,9 +564,10 @@ class LibraryRepository @Inject constructor(
     /**
      * Scans all tracks in the library and removes duplicate entries (same file path or same normalized
      * artist + title + duration), keeping the best copy and merging favorites, covers, playlists, and stats.
-     * Also deletes redundant downloaded audio files inside NihilMusic if a different physical copy exists.
+     * When [deletePhysicalFiles] is true, also deletes redundant downloaded audio files inside NihilMusic
+     * if a different physical copy exists.
      */
-    suspend fun removeDuplicateTracks(): Int = withContext(Dispatchers.IO) {
+    suspend fun removeDuplicateTracks(deletePhysicalFiles: Boolean = true): Int = withContext(Dispatchers.IO) {
         var removedCount = 0
 
         // Pass 1: Exact same file path (never delete the underlying file)
@@ -444,13 +576,7 @@ class LibraryRepository @Inject constructor(
         // Pass 2: Same normalized (artist, title) with compatible duration
         val remaining = trackDao.getAll()
         val bySongKey = remaining.groupBy { track ->
-            val (a, t) = splitArtistAndTitle(track.artist, track.title)
-            val normTitle = normalizeKey(t)
-            if (normTitle.isBlank() || normTitle == "без названия" || normTitle == "vk трек") {
-                "__unique_${track.id}"
-            } else {
-                "${normalizeKey(a)}||$normTitle"
-            }
+            songDedupeKey(track) ?: "__unique_${track.id}"
         }
 
         val downloadsRoot = runCatching { getDownloadsDirectory().canonicalPath.lowercase() }.getOrNull()
@@ -462,10 +588,7 @@ class LibraryRepository @Inject constructor(
             val clusters = mutableListOf<MutableList<TrackEntity>>()
             for (track in group) {
                 val target = clusters.firstOrNull { cluster ->
-                    cluster.any { other ->
-                        track.durationMs == 0L || other.durationMs == 0L ||
-                            kotlin.math.abs(track.durationMs - other.durationMs) <= 4_000L
-                    }
+                    cluster.any { other -> isCompatibleDuration(track.durationMs, other.durationMs) }
                 }
                 if (target != null) target += track else clusters += mutableListOf(track)
             }
@@ -474,7 +597,7 @@ class LibraryRepository @Inject constructor(
                 if (cluster.size < 2) continue
                 val sorted = cluster.sortedWith(
                     compareByDescending<TrackEntity> { if (it.isFavorite) 1 else 0 }
-                        .thenByDescending { if (!it.coverUri.isNullOrBlank()) 1 else 0 }
+                        .thenByDescending { if (hasReadableCover(it.coverUri)) 1 else 0 }
                         .thenByDescending { sourcePriority(it.sourceType) }
                         .thenByDescending { if (it.durationMs > 0L) 1 else 0 }
                         .thenBy { it.addedAt },
@@ -484,8 +607,8 @@ class LibraryRepository @Inject constructor(
                 val dupes = sorted.drop(1)
 
                 val anyFav = dupes.any { it.isFavorite }
-                val bestCover = keep.coverUri?.takeIf { it.isNotBlank() }
-                    ?: dupes.firstNotNullOfOrNull { it.coverUri?.takeIf { c -> c.isNotBlank() } }
+                val bestCover = keep.coverUri?.takeIf(::hasReadableCover)
+                    ?: dupes.firstNotNullOfOrNull { it.coverUri?.takeIf(::hasReadableCover) }
                 val bestAlbum = keep.album.ifBlank { dupes.firstNotNullOfOrNull { it.album.takeIf(String::isNotBlank) }.orEmpty() }
                 if ((anyFav && !keep.isFavorite) || bestCover != keep.coverUri || bestAlbum != keep.album) {
                     keep = keep.copy(
@@ -502,12 +625,14 @@ class LibraryRepository @Inject constructor(
                     trackDao.deleteById(old.id)
                     removedCount++
 
-                    // Delete redundant physical file ONLY if it's a different file inside NihilMusic downloads
-                    val oldPathRaw = old.filePath
-                    if (!oldPathRaw.isNullOrBlank() && downloadsRoot != null) {
-                        val oldPathNorm = normalizePath(oldPathRaw)
-                        if (oldPathNorm != keepPath && oldPathNorm.startsWith(downloadsRoot)) {
-                            runCatching { File(oldPathRaw).delete() }
+                    // Delete redundant physical file ONLY on explicit user cleanup and ONLY inside NihilMusic
+                    if (deletePhysicalFiles) {
+                        val oldPathRaw = old.filePath
+                        if (!oldPathRaw.isNullOrBlank() && downloadsRoot != null) {
+                            val oldPathNorm = normalizePath(oldPathRaw)
+                            if (oldPathNorm != keepPath && oldPathNorm.startsWith(downloadsRoot)) {
+                                runCatching { File(oldPathRaw).delete() }
+                            }
                         }
                     }
                 }
@@ -517,13 +642,57 @@ class LibraryRepository @Inject constructor(
         removedCount
     }
 
-    private fun normalizeKey(raw: String): String = raw
-        .lowercase()
-        .replace('ё', 'е')
-        .replace('—', '-')
-        .replace('–', '-')
-        .replace(Regex("""\s+"""), " ")
-        .trim()
+    private fun songDedupeKey(track: TrackEntity): String? {
+        val (a, t) = splitArtistAndTitle(track.artist, track.title)
+        val normTitle = normalizeKey(t)
+        if (normTitle.isBlank() || normTitle == "без названия" || normTitle == "vk трек") return null
+        return "${normalizeKey(a)}||$normTitle"
+    }
+
+    private fun isCompatibleDuration(aMs: Long, bMs: Long): Boolean =
+        aMs == 0L || bMs == 0L || kotlin.math.abs(aMs - bMs) <= 4_000L
+
+    private fun hasReadableCover(coverUri: String?): Boolean {
+        if (coverUri.isNullOrBlank()) return false
+        return when {
+            coverUri.startsWith("file://") -> {
+                val path = runCatching { Uri.parse(coverUri).path }.getOrNull() ?: return false
+                runCatching { File(path).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
+            }
+            coverUri.startsWith("content://") -> {
+                runCatching {
+                    context.contentResolver.openFileDescriptor(Uri.parse(coverUri), "r")?.use { true } ?: false
+                }.getOrDefault(false)
+            }
+            else -> true
+        }
+    }
+
+    private fun normalizeKey(raw: String): String {
+        val ruLocale = java.util.Locale.forLanguageTag("ru-RU")
+        return raw
+            .replace(Regex("""[\u200B-\u200F\uFEFF\u00AD]"""), "")
+            .replace('\u00A0', ' ')
+            .lowercase(ruLocale)
+            .replace('ё', 'е')
+            .replace('—', '-')
+            .replace('–', '-')
+            // Fold Latin/Cyrillic homoglyphs strictly for duplicate matching
+            .replace('a', 'а')
+            .replace('b', 'в')
+            .replace('c', 'с')
+            .replace('e', 'е')
+            .replace('h', 'н')
+            .replace('k', 'к')
+            .replace('m', 'м')
+            .replace('o', 'о')
+            .replace('p', 'р')
+            .replace('t', 'т')
+            .replace('x', 'х')
+            .replace('y', 'у')
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '-', '.', ',', '!', '?')
+    }
 
     private suspend fun deduplicateExistingTracks(): Int {
         var removed = 0
@@ -535,14 +704,14 @@ class LibraryRepository @Inject constructor(
             // Prefer rich downloaded entries (YT / VK / direct) over generic WEB / local scans
             val sorted = dupes.sortedWith(
                 compareByDescending<TrackEntity> { if (it.isFavorite) 1 else 0 }
-                    .thenByDescending { if (!it.coverUri.isNullOrBlank()) 1 else 0 }
+                    .thenByDescending { if (hasReadableCover(it.coverUri)) 1 else 0 }
                     .thenByDescending { sourcePriority(it.sourceType) },
             )
             var keep = sorted.first()
             val rest = sorted.drop(1)
             val anyFav = rest.any { it.isFavorite }
-            val bestCover = keep.coverUri?.takeIf { it.isNotBlank() }
-                ?: rest.firstNotNullOfOrNull { it.coverUri?.takeIf { c -> c.isNotBlank() } }
+            val bestCover = keep.coverUri?.takeIf(::hasReadableCover)
+                ?: rest.firstNotNullOfOrNull { it.coverUri?.takeIf(::hasReadableCover) }
             if ((anyFav && !keep.isFavorite) || bestCover != keep.coverUri) {
                 keep = keep.copy(isFavorite = keep.isFavorite || anyFav, coverUri = bestCover)
                 trackDao.update(keep)

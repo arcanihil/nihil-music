@@ -252,7 +252,42 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun deleteTrack(track: TrackEntity, deleteFile: Boolean) {
-        viewModelScope.launch { repository.deleteTrack(track, deleteFile) }
+        viewModelScope.launch {
+            repository.deleteTrack(track, deleteFile)
+            playerController.removeTrackById(track.id)
+        }
+    }
+
+    fun requestDeleteFromDevice(
+        track: TrackEntity,
+        onNeedsConfirmation: (android.content.IntentSender) -> Unit,
+    ) {
+        viewModelScope.launch {
+            when (val res = repository.deleteTrackFromDevice(track)) {
+                is LibraryRepository.DeleteFromDeviceResult.Deleted -> {
+                    playerController.removeTrackById(track.id)
+                    _scanMessage.value = "Трек «${track.title}» удалён с телефона"
+                }
+                is LibraryRepository.DeleteFromDeviceResult.NeedsConfirmation -> {
+                    onNeedsConfirmation(res.intentSender)
+                }
+                is LibraryRepository.DeleteFromDeviceResult.Failed -> {
+                    _scanMessage.value = "Ошибка удаления: ${res.reason}"
+                }
+            }
+        }
+    }
+
+    fun confirmDeviceTrackDeleted(track: TrackEntity) {
+        viewModelScope.launch {
+            repository.finishTrackDbDeletion(track)
+            playerController.removeTrackById(track.id)
+            _scanMessage.value = "Трек «${track.title}» удалён с телефона"
+        }
+    }
+
+    fun cancelDeviceTrackDelete() {
+        _scanMessage.value = "Удаление отменено"
     }
 
     fun createPlaylist(name: String, initialTrackId: Long? = null) {

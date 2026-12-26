@@ -17,22 +17,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,11 +72,14 @@ import com.nihil.music.core.theme.CelestialGold
 import com.nihil.music.core.theme.CrimsonAlert
 import com.nihil.music.core.theme.DuskSlate
 import com.nihil.music.core.theme.EmeraldRune
+import com.nihil.music.core.theme.MidnightIndigo
 import com.nihil.music.core.theme.MistLavender
 import com.nihil.music.core.theme.StarlightWhite
 import com.nihil.music.core.ui.TrackCoverArt
+import com.nihil.music.core.ui.formatDurationMs
 import com.nihil.music.core.ui.formatListeningDuration
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StatsScreen(
     viewModel: StatsViewModel = hiltViewModel(),
@@ -282,14 +294,38 @@ fun StatsScreen(
                 }
                 val maxArtistMs = snap.topArtists.maxOf { it.totalListenedMs }.coerceAtLeast(1L)
                 items(snap.topArtists.size) { index ->
+                    val artistItem = snap.topArtists[index]
                     TopArtistRow(
                         rank = index + 1,
-                        item = snap.topArtists[index],
-                        fraction = snap.topArtists[index].totalListenedMs.toFloat() / maxArtistMs,
+                        item = artistItem,
+                        fraction = artistItem.totalListenedMs.toFloat() / maxArtistMs,
+                        onClick = { viewModel.openArtistTracks(artistItem.artist) },
                     )
                 }
             }
         }
+    }
+
+    val selectedArtist = state.selectedArtist
+    if (selectedArtist != null) {
+        ArtistTracksBottomSheet(
+            artistName = selectedArtist,
+            items = state.selectedArtistTracks,
+            isLoading = state.isArtistTracksLoading,
+            onDismiss = viewModel::closeArtistTracks,
+            onPlayTrack = { track ->
+                viewModel.playArtistTrack(track)
+                viewModel.closeArtistTracks()
+            },
+            onPlayAll = {
+                viewModel.playAllArtistTracks(shuffle = false)
+                viewModel.closeArtistTracks()
+            },
+            onShuffle = {
+                viewModel.playAllArtistTracks(shuffle = true)
+                viewModel.closeArtistTracks()
+            },
+        )
     }
 }
 
@@ -467,13 +503,30 @@ private fun TopTrackRow(
     }
 }
 
+private fun pluralTracks(count: Int): String {
+    val mod100 = count % 100
+    val mod10 = count % 10
+    return when {
+        mod100 in 11..14 -> "треков"
+        mod10 == 1 -> "трек"
+        mod10 in 2..4 -> "трека"
+        else -> "треков"
+    }
+}
+
 @Composable
 private fun TopArtistRow(
     rank: Int,
     item: TopArtistStat,
     fraction: Float,
+    onClick: () -> Unit,
 ) {
-    ArcaneGlassCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+    ArcaneGlassCard(
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -492,16 +545,8 @@ private fun TopArtistRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val mod100 = item.uniqueTracks % 100
-                    val mod10 = item.uniqueTracks % 10
-                    val trackWord = when {
-                        mod100 in 11..14 -> "треков"
-                        mod10 == 1 -> "трек"
-                        mod10 in 2..4 -> "трека"
-                        else -> "треков"
-                    }
                     Text(
-                        text = "${item.uniqueTracks} $trackWord • ${item.playCount} прослуш.",
+                        text = "${item.uniqueTracks} ${pluralTracks(item.uniqueTracks)} • ${item.playCount} прослуш.",
                         style = MaterialTheme.typography.bodySmall,
                         color = DuskSlate,
                     )
@@ -510,6 +555,13 @@ private fun TopArtistRow(
                     text = formatListeningDuration(item.totalListenedMs),
                     style = MaterialTheme.typography.labelLarge,
                     color = CelestialGold,
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Открыть треки",
+                    tint = DuskSlate,
+                    modifier = Modifier.size(18.dp),
                 )
             }
             Spacer(Modifier.height(6.dp))
@@ -526,6 +578,173 @@ private fun TopArtistRow(
                         .height(3.dp)
                         .background(Brush.horizontalGradient(listOf(CelestialGold, ArcaneAmethystGlow))),
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ArtistTracksBottomSheet(
+    artistName: String,
+    items: List<ArtistTrackItem>,
+    isLoading: Boolean,
+    onDismiss: () -> Unit,
+    onPlayTrack: (com.nihil.music.core.database.TrackEntity) -> Unit,
+    onPlayAll: () -> Unit,
+    onShuffle: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MidnightIndigo,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = artistName,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = StarlightWhite,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!isLoading) {
+                        Text(
+                            text = "${items.size} ${pluralTracks(items.size)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MistLavender,
+                        )
+                    }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, "Закрыть", tint = MistLavender)
+                }
+            }
+
+            if (items.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onPlayAll,
+                        colors = ButtonDefaults.buttonColors(containerColor = ArcaneAmethyst),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Играть", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onShuffle,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Shuffle, null, tint = CelestialGold, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Перемешать", color = StarlightWhite, maxLines = 1)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            when {
+                isLoading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(color = ArcaneAmethystGlow)
+                    }
+                }
+                items.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Треки этого исполнителя не найдены в медиатеке.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MistLavender,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(380.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 8.dp),
+                    ) {
+                        items(items, key = { it.track.id }) { item ->
+                            ArcaneGlassCard(
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onPlayTrack(item.track) },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TrackCoverArt(
+                                        coverUri = item.track.coverUri,
+                                        contentDescription = item.track.title,
+                                        modifier = Modifier.size(44.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        iconSize = 18.dp,
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.track.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = StarlightWhite,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val sub = if (item.playCount > 0 || item.totalListenedMs > 0L) {
+                                            "${item.playCount}× • ${formatListeningDuration(item.totalListenedMs)}"
+                                        } else {
+                                            item.track.artist.ifBlank { "Неизвестный исполнитель" }
+                                        }
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (item.playCount > 0) AstralCyan else DuskSlate,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Text(
+                                        text = formatDurationMs(item.track.durationMs),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MistLavender,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -78,6 +78,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -321,7 +322,13 @@ fun FullPlayerOverlay(
         var isScrubbing by remember { mutableStateOf(false) }
         var scrubFraction by remember { mutableFloatStateOf(0f) }
 
+        LaunchedEffect(track.id) {
+            isScrubbing = false
+        }
+
         val duration = state.durationMs.coerceAtLeast(1L)
+        val currentDuration by rememberUpdatedState(duration)
+        val currentOnSeekTo by rememberUpdatedState(onSeekTo)
         val displayedFraction = if (isScrubbing) scrubFraction else (state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
         val displayedPositionMs = (displayedFraction * duration).toLong()
 
@@ -459,7 +466,10 @@ fun FullPlayerOverlay(
                     },
                     onScrubEnd = { f ->
                         isScrubbing = false
-                        onSeekTo((f * duration).toLong())
+                        currentOnSeekTo((f * currentDuration).toLong())
+                    },
+                    onScrubCancel = {
+                        isScrubbing = false
                     },
                 )
                 Row(modifier = Modifier.fillMaxWidth()) {
@@ -779,37 +789,53 @@ private fun ArcaneSeekBar(
     onScrubStart: (Float) -> Unit,
     onScrub: (Float) -> Unit,
     onScrubEnd: (Float) -> Unit,
+    onScrubCancel: () -> Unit,
 ) {
     val clamped = fraction.coerceIn(0f, 1f)
     var latestFrac by remember { mutableFloatStateOf(clamped) }
     if (!isScrubbing) latestFrac = clamped
 
+    val latestOnScrubStart by rememberUpdatedState(onScrubStart)
+    val latestOnScrub by rememberUpdatedState(onScrub)
+    val latestOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val latestOnScrubCancel by rememberUpdatedState(onScrubCancel)
+
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(28.dp)
+            .height(32.dp)
             .pointerInput(Unit) {
+                fun xToFraction(x: Float): Float {
+                    val thumbR = 6.5.dp.toPx()
+                    val usableW = (size.width - thumbR * 2f).coerceAtLeast(1f)
+                    return ((x - thumbR) / usableW).coerceIn(0f, 1f)
+                }
                 detectTapGestures { offset ->
-                    val f = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    val f = xToFraction(offset.x)
                     latestFrac = f
-                    onScrubEnd(f)
+                    latestOnScrubEnd(f)
                 }
             }
             .pointerInput(Unit) {
+                fun xToFraction(x: Float): Float {
+                    val thumbR = 6.5.dp.toPx()
+                    val usableW = (size.width - thumbR * 2f).coerceAtLeast(1f)
+                    return ((x - thumbR) / usableW).coerceIn(0f, 1f)
+                }
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
-                        val f = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val f = xToFraction(offset.x)
                         latestFrac = f
-                        onScrubStart(f)
+                        latestOnScrubStart(f)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        val f = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val f = xToFraction(change.position.x)
                         latestFrac = f
-                        onScrub(f)
+                        latestOnScrub(f)
                     },
-                    onDragEnd = { onScrubEnd(latestFrac) },
-                    onDragCancel = { onScrubEnd(latestFrac) },
+                    onDragEnd = { latestOnScrubEnd(latestFrac) },
+                    onDragCancel = { latestOnScrubCancel() },
                 )
             },
     ) {

@@ -3,6 +3,7 @@ package com.nihil.music.feature.stats
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nihil.music.core.database.TrackDao
+import com.nihil.music.core.database.TrackEntity
 import com.nihil.music.feature.player.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +18,9 @@ data class StatsUiState(
     val offset: Int = 0,
     val isLoading: Boolean = true,
     val snapshot: StatsSnapshot? = null,
+    val selectedArtist: String? = null,
+    val selectedArtistTracks: List<ArtistTrackItem> = emptyList(),
+    val isArtistTracksLoading: Boolean = false,
 )
 
 @HiltViewModel
@@ -61,5 +65,45 @@ class StatsViewModel @Inject constructor(
             val track = trackDao.getById(trackId) ?: return@launch
             playerController.playTrack(track)
         }
+    }
+
+    fun openArtistTracks(artistName: String) {
+        val current = _uiState.value
+        _uiState.update {
+            it.copy(
+                selectedArtist = artistName,
+                selectedArtistTracks = emptyList(),
+                isArtistTracksLoading = true,
+            )
+        }
+        viewModelScope.launch {
+            val items = statsRepository.loadArtistTracks(artistName, current.period, current.offset)
+            _uiState.update { state ->
+                if (state.selectedArtist != artistName) state
+                else state.copy(selectedArtistTracks = items, isArtistTracksLoading = false)
+            }
+        }
+    }
+
+    fun closeArtistTracks() {
+        _uiState.update {
+            it.copy(
+                selectedArtist = null,
+                selectedArtistTracks = emptyList(),
+                isArtistTracksLoading = false,
+            )
+        }
+    }
+
+    fun playArtistTrack(track: TrackEntity) {
+        val queue = _uiState.value.selectedArtistTracks.map { it.track }.ifEmpty { listOf(track) }
+        playerController.playTrack(track, queue)
+    }
+
+    fun playAllArtistTracks(shuffle: Boolean = false) {
+        val tracks = _uiState.value.selectedArtistTracks.map { it.track }
+        if (tracks.isEmpty()) return
+        val queue = if (shuffle) tracks.shuffled() else tracks
+        playerController.playTrack(queue.first(), queue)
     }
 }

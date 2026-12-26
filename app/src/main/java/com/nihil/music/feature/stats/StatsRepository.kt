@@ -40,6 +40,12 @@ data class ChartBucket(
     val plays: Int,
 )
 
+data class ArtistTrackItem(
+    val track: TrackEntity,
+    val playCount: Int,
+    val totalListenedMs: Long,
+)
+
 data class StatsSnapshot(
     val period: StatsPeriod,
     val periodTitle: String,
@@ -293,6 +299,50 @@ class StatsRepository @Inject constructor(
             cursor = cursor.minusDays(1)
         }
         return streak
+    }
+
+    suspend fun loadArtistTracks(
+        artistName: String,
+        period: StatsPeriod,
+        offset: Int,
+    ): List<ArtistTrackItem> = withContext(Dispatchers.IO) {
+        val today = LocalDate.now(zone)
+        val (fromMs, toMs, _, _, _) = computeBounds(period, offset, today)
+        val targetKey = artistName.trim().lowercase(ruLocale)
+        val isUnknownBucket = targetKey == "неизвестный исполнитель"
+
+        val matchingTracks = trackDao.getAll().filter { track ->
+            val raw = track.artist.trim()
+            if (isUnknownBucket) {
+                raw.isBlank() || raw.lowercase(ruLocale) == targetKey
+            } else {
+                raw.lowercase(ruLocale) == targetKey
+            }
+        }
+        if (matchingTracks.isEmpty()) return@withContext emptyList()
+
+        val sessions = statsDao.getAllSessions().filter { it.startedAt in fromMs until toMs }
+        val playsByTrack = mutableMapOf<Long, Int>()
+        val msByTrack = mutableMapOf<Long, Long>()
+        for (s in sessions) {
+            if (s.listenedMs <= 0L) continue
+            if (s.countedAsPlay) playsByTrack[s.trackId] = (playsByTrack[s.trackId] ?: 0) + 1
+            msByTrack[s.trackId] = (msByTrack[s.trackId] ?: 0L) + s.listenedMs
+        }
+
+        matchingTracks
+            .map { track ->
+                ArtistTrackItem(
+                    track = track,
+                    playCount = playsByTrack[track.id] ?: 0,
+                    totalListenedMs = msByTrack[track.id] ?: 0L,
+                )
+            }
+            .sortedWith(
+                compareByDescending<ArtistTrackItem> { it.playCount }
+                    .thenByDescending { it.totalListenedMs }
+                    .thenBy { it.track.title.lowercase(ruLocale) },
+            )
     }
 
     suspend fun exportJsonBackup(): File = withContext(Dispatchers.IO) {

@@ -1,7 +1,9 @@
 package com.nihil.music.feature.library
 
+import android.app.Activity
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Favorite
@@ -110,6 +113,22 @@ fun LibraryScreen(
     var showShuffleMenu by remember { mutableStateOf(false) }
     var trackForPlaylist by remember { mutableStateOf<TrackEntity?>(null) }
     var trackToEdit by remember { mutableStateOf<TrackEntity?>(null) }
+    var trackToDeleteFromPhone by remember { mutableStateOf<TrackEntity?>(null) }
+    var pendingSystemDeleteTrack by remember { mutableStateOf<TrackEntity?>(null) }
+
+    val deviceDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val pending = pendingSystemDeleteTrack
+        pendingSystemDeleteTrack = null
+        if (pending != null) {
+            if (result.resultCode == Activity.RESULT_OK) {
+                viewModel.confirmDeviceTrackDeleted(pending)
+            } else {
+                viewModel.cancelDeviceTrackDelete()
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -376,6 +395,7 @@ fun LibraryScreen(
                             onEdit = { trackToEdit = track },
                             onRemoveFromPlaylist = { viewModel.removeFromCurrentPlaylist(track.id) },
                             onDelete = { viewModel.deleteTrack(track, deleteFile = false) },
+                            onDeleteFromPhone = { trackToDeleteFromPhone = track },
                         )
                     }
                 }
@@ -448,6 +468,35 @@ fun LibraryScreen(
         )
     }
 
+    trackToDeleteFromPhone?.let { target ->
+        AlertDialog(
+            onDismissRequest = { trackToDeleteFromPhone = null },
+            containerColor = MidnightIndigo,
+            title = { Text("Удалить с телефона?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    "Файл трека «${target.title}»${target.artist.takeIf(String::isNotBlank)?.let { " — $it" }.orEmpty()} будет удалён с устройства безвозвратно.",
+                    color = MistLavender,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        trackToDeleteFromPhone = null
+                        viewModel.requestDeleteFromDevice(target) { sender ->
+                            pendingSystemDeleteTrack = target
+                            deviceDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonAlert),
+                ) { Text("Удалить файл", color = StarlightWhite) }
+            },
+            dismissButton = {
+                TextButton(onClick = { trackToDeleteFromPhone = null }) { Text("Отмена") }
+            },
+        )
+    }
+
     if (showImportFolders) {
         ImportFoldersDialog(
             folders = state.availableFolders,
@@ -490,6 +539,7 @@ private fun TrackRowItem(
     onEdit: () -> Unit,
     onRemoveFromPlaylist: () -> Unit,
     onDelete: () -> Unit,
+    onDeleteFromPhone: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val badge = sourceBadgeLabel(track.sourceType)
@@ -636,14 +686,22 @@ private fun TrackRowItem(
                         )
                     } else {
                         DropdownMenuItem(
-                            text = { Text("Удалить из списка", color = CrimsonAlert) },
-                            leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = CrimsonAlert) },
+                            text = { Text("Удалить из списка", color = MistLavender) },
+                            leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MistLavender) },
                             onClick = {
                                 menuExpanded = false
                                 onDelete()
                             },
                         )
                     }
+                    DropdownMenuItem(
+                        text = { Text("Удалить с телефона", color = CrimsonAlert) },
+                        leadingIcon = { Icon(Icons.Rounded.DeleteForever, null, tint = CrimsonAlert) },
+                        onClick = {
+                            menuExpanded = false
+                            onDeleteFromPhone()
+                        },
+                    )
                 }
             }
         }

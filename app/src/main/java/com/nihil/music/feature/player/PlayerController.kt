@@ -56,6 +56,8 @@ class PlayerController @Inject constructor(
     private var lastSaveTickMs = 0L
     private var pendingRepeatMode: Int? = null
     private var pendingRepeatUntilMs: Long = 0L
+    private var pendingSeekTargetMs: Long? = null
+    private var pendingSeekUntilMs: Long = 0L
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -156,11 +158,25 @@ class PlayerController @Inject constructor(
         }
     }
 
+    private fun resolveDisplayedPosition(rawPosMs: Long): Long {
+        val target = pendingSeekTargetMs
+        if (target != null && System.currentTimeMillis() < pendingSeekUntilMs) {
+            if (kotlin.math.abs(rawPosMs - target) < 1_500L) {
+                pendingSeekTargetMs = null
+                return rawPosMs
+            }
+            return target
+        }
+        pendingSeekTargetMs = null
+        return rawPosMs
+    }
+
     private fun syncFromController(mc: MediaController) {
         val currentId = mc.currentMediaItem?.mediaId?.toLongOrNull()
         val index = mc.currentMediaItemIndex
         val duration = mc.duration.takeIf { it > 0L } ?: 0L
-        val pos = mc.currentPosition.coerceAtLeast(0L)
+        val rawPos = mc.currentPosition.coerceAtLeast(0L)
+        val pos = resolveDisplayedPosition(rawPos)
 
         val effectiveRepeat = if (pendingRepeatMode != null && System.currentTimeMillis() < pendingRepeatUntilMs) {
             pendingRepeatMode!!
@@ -196,7 +212,7 @@ class PlayerController @Inject constructor(
             }
         }
 
-        if (!mc.isPlaying && currentId != null && pos > 0L) {
+        if (!mc.isPlaying && currentId != null && pos > 0L && pendingSeekTargetMs == null) {
             scope.launch(Dispatchers.IO) {
                 appSettings.saveLastPlayback(currentId, pos)
             }
@@ -257,7 +273,7 @@ class PlayerController @Inject constructor(
             while (true) {
                 val mc = controller
                 if (mc != null && mc.isPlaying) {
-                    val pos = mc.currentPosition.coerceAtLeast(0L)
+                    val pos = resolveDisplayedPosition(mc.currentPosition.coerceAtLeast(0L))
                     val dur = mc.duration.takeIf { it > 0L } ?: _state.value.durationMs
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
 
@@ -278,6 +294,7 @@ class PlayerController @Inject constructor(
     }
 
     fun playTrack(track: TrackEntity, queue: List<TrackEntity> = listOf(track), startPositionMs: Long = 0L) {
+        pendingSeekTargetMs = null
         val effectiveQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
         effectiveQueue.forEach { trackCache[it.id] = it }
         val startIndex = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
@@ -339,6 +356,44 @@ class PlayerController @Inject constructor(
         _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _state.value.positionMs, updated) }
     }
 
+    fun removeTrackById(trackId: Long) {
+        trackCache.remove(trackId)
+        scope.launch(Dispatchers.Main.immediate) {
+            val mc = controller
+            val wasCurrent = _state.value.currentTrack?.id == trackId
+            if (mc != null) {
+                for (i in mc.mediaItemCount - 1 downTo 0) {
+                    if (mc.getMediaItemAt(i).mediaId == trackId.toString()) {
+                        mc.removeMediaItem(i)
+                    }
+                }
+                if (mc.mediaItemCount == 0) {
+                    mc.stop()
+                }
+            }
+            _state.update { prev ->
+                val newQueue = prev.queue.filterNot { it.id == trackId }
+                val nextIndex = if (newQueue.isEmpty()) -1 else (mc?.currentMediaItemIndex ?: 0).coerceIn(0, newQueue.lastIndex)
+                val nextTrack = if (wasCurrent) {
+                    val activeId = mc?.currentMediaItem?.mediaId?.toLongOrNull()
+                    newQueue.firstOrNull { it.id == activeId } ?: newQueue.getOrNull(nextIndex)
+                } else prev.currentTrack
+                prev.copy(
+                    queue = newQueue,
+                    currentTrack = nextTrack,
+                    currentIndex = nextIndex,
+                    isPlaying = newQueue.isNotEmpty() && (mc?.isPlaying ?: false),
+                    positionMs = if (wasCurrent) 0L else prev.positionMs,
+                    durationMs = if (wasCurrent) (nextTrack?.durationMs ?: 0L) else prev.durationMs,
+                )
+            }
+            val current = _state.value.currentTrack
+            if (current != null) {
+                persistQueueSnapshot(current.id, _state.value.positionMs, _state.value.queue)
+            }
+        }
+    }
+
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         val mc = controller ?: return
         val currentQueue = _state.value.queue
@@ -371,7 +426,10 @@ class PlayerController @Inject constructor(
 
     fun seekTo(positionMs: Long) {
         val mc = controller ?: return
-        val safe = positionMs.coerceAtLeast(0L)
+        val maxDur = _state.value.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+        val safe = positionMs.coerceIn(0L, maxDur)
+        pendingSeekTargetMs = safe
+        pendingSeekUntilMs = System.currentTimeMillis() + 750L
         mc.seekTo(safe)
         _state.update { it.copy(positionMs = safe) }
     }
@@ -383,6 +441,7 @@ class PlayerController @Inject constructor(
 
     fun skipNext() {
         val mc = controller ?: return
+        pendingSeekTargetMs = null
         if (mc.hasNextMediaItem()) {
             mc.seekToNextMediaItem()
         } else if (mc.mediaItemCount > 0) {
@@ -392,12 +451,13 @@ class PlayerController @Inject constructor(
 
     fun skipPrevious() {
         val mc = controller ?: return
+        pendingSeekTargetMs = null
         if (mc.currentPosition > 4_000L) {
-            mc.seekTo(0L)
+            seekTo(0L)
         } else if (mc.hasPreviousMediaItem()) {
             mc.seekToPreviousMediaItem()
         } else if (mc.mediaItemCount > 0) {
-            mc.seekTo(0L)
+            seekTo(0L)
         }
     }
 
