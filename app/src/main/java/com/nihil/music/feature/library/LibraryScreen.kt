@@ -115,6 +115,17 @@ fun LibraryScreen(
     var trackToEdit by remember { mutableStateOf<TrackEntity?>(null) }
     var trackToDeleteFromPhone by remember { mutableStateOf<TrackEntity?>(null) }
     var pendingSystemDeleteTrack by remember { mutableStateOf<TrackEntity?>(null) }
+    var pendingWritePermissionTrack by remember { mutableStateOf<TrackEntity?>(null) }
+
+    val deviceWriteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val pending = pendingWritePermissionTrack
+        pendingWritePermissionTrack = null
+        if (pending != null && result.resultCode == Activity.RESULT_OK) {
+            viewModel.onWritePermissionGranted(pending)
+        }
+    }
 
     val deviceDeleteLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult(),
@@ -513,11 +524,17 @@ fun LibraryScreen(
             track = target,
             onDismiss = { trackToEdit = null },
             onPickCover = { uri ->
-                viewModel.updateTrackCover(target, uri)
+                viewModel.updateTrackCover(target, uri) { sender ->
+                    pendingWritePermissionTrack = target
+                    deviceWriteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                }
                 trackToEdit = null
             },
             onSave = { title, artist, album ->
-                viewModel.updateMetadata(target, title, artist, album)
+                viewModel.updateMetadata(target, title, artist, album) { sender ->
+                    pendingWritePermissionTrack = target
+                    deviceWriteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                }
                 trackToEdit = null
             },
         )

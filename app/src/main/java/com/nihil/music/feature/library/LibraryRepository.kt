@@ -83,10 +83,22 @@ class LibraryRepository @Inject constructor(
     }
 
     suspend fun updateTrackMetadata(id: Long, title: String, artist: String, album: String): TrackEntity? =
-        withContext(Dispatchers.IO) {
-            trackDao.updateMetadata(id, title.trim(), artist.trim(), album.trim())
-            trackDao.getById(id)
-        }
+        updateTrackMetadataWithResult(id, title, artist, album).first
+
+    suspend fun updateTrackMetadataWithResult(
+        id: Long,
+        title: String,
+        artist: String,
+        album: String,
+    ): Pair<TrackEntity?, IntentSender?> = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        val cleanAlbum = album.trim()
+        trackDao.updateMetadata(id, cleanTitle, cleanArtist, cleanAlbum)
+        val updated = trackDao.getById(id) ?: return@withContext null to null
+        val sender = embedMetadataToBackingFile(updated)
+        (trackDao.getById(id) ?: updated) to sender
+    }
 
     data class ArtistGroupInfo(
         val name: String,
@@ -127,10 +139,16 @@ class LibraryRepository @Inject constructor(
      * Saves a user-picked image as a resized offline JPEG cover (<=800px) and updates the track record.
      */
     suspend fun updateTrackCover(trackId: Long, sourceImageUri: Uri): TrackEntity? =
+        updateTrackCoverWithResult(trackId, sourceImageUri).first
+
+    suspend fun updateTrackCoverWithResult(
+        trackId: Long,
+        sourceImageUri: Uri,
+    ): Pair<TrackEntity?, IntentSender?> =
         withContext(Dispatchers.IO) {
-            val track = trackDao.getById(trackId) ?: return@withContext null
+            val track = trackDao.getById(trackId) ?: return@withContext null to null
             val rawBytes = context.contentResolver.openInputStream(sourceImageUri)?.use { it.readBytes() }
-                ?: return@withContext null
+                ?: return@withContext null to null
             val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
             // Remove older custom cover for this track to avoid wasting storage
             coversDir.listFiles { f -> f.name.startsWith("custom_${trackId}_") }?.forEach { it.delete() }
@@ -159,8 +177,54 @@ class LibraryRepository @Inject constructor(
 
             val updated = track.copy(coverUri = Uri.fromFile(outFile).toString())
             trackDao.update(updated)
-            updated
+            // Also embed the new cover directly into the audio file on disk so other apps see it!
+            val sender = embedMetadataToBackingFile(updated, explicitCoverFile = outFile)
+            (trackDao.getById(track.id) ?: updated) to sender
         }
+
+    suspend fun retryEmbedMetadata(trackId: Long): Boolean = withContext(Dispatchers.IO) {
+        val track = trackDao.getById(trackId) ?: return@withContext false
+        embedMetadataToBackingFile(track) == null
+    }
+
+    private suspend fun embedMetadataToBackingFile(
+        track: TrackEntity,
+        explicitCoverFile: File? = null,
+    ): IntentSender? {
+        val rawPath = track.filePath ?: return null
+        val file = File(rawPath)
+        if (!file.exists() || !file.isFile) return null
+        val downloadsRoot = runCatching { getDownloadsDirectory().canonicalPath.lowercase() }.getOrNull()
+        val canon = runCatching { file.canonicalPath.lowercase() }.getOrDefault(rawPath.lowercase())
+        val isInDownloads = (downloadsRoot != null && canon.startsWith(downloadsRoot)) ||
+            canon.contains("/nihilmusic/") || canon.contains("\\nihilmusic\\")
+        val coverFile = explicitCoverFile ?: track.coverUri?.takeIf { it.startsWith("file://") }?.let { cUri ->
+            runCatching { Uri.parse(cUri).path?.let { File(it) } }.getOrNull()?.takeIf { it.exists() && it.length() > 0L }
+        }
+        val contentUri = if (track.uri.startsWith("content://")) runCatching { Uri.parse(track.uri) }.getOrNull() else null
+        val res = runCatching {
+            audioTagger.retagAndRenameDetailed(
+                srcFile = file,
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                coverFile = coverFile,
+                outputDir = file.parentFile ?: getDownloadsDirectory(),
+                keepOriginalName = !isInDownloads,
+                contentUriFallback = contentUri,
+            )
+        }.getOrNull() ?: return null
+
+        val newFile = res.file
+        if (newFile.absolutePath != file.absolutePath) {
+            val newUri = Uri.fromFile(newFile).toString()
+            val conflict = trackDao.getByUri(newUri)
+            if (conflict == null || conflict.id == track.id) {
+                trackDao.update(track.copy(filePath = newFile.absolutePath, uri = newUri))
+            }
+        }
+        return res.needsWritePermission
+    }
 
     data class AudioFolderInfo(
         val name: String,
@@ -456,15 +520,21 @@ class LibraryRepository @Inject constructor(
             val file = File(rawPath)
             if (!file.exists() || !file.isFile) continue
             val canon = runCatching { file.canonicalPath.lowercase() }.getOrDefault(rawPath.lowercase())
-            if (!canon.startsWith(downloadsRoot) && !canon.contains("/nihilmusic/") && !canon.contains("\\nihilmusic\\")) {
-                continue
-            }
+            val isInDownloads = canon.startsWith(downloadsRoot) ||
+                canon.contains("/nihilmusic/") || canon.contains("\\nihilmusic\\")
+            val hasCustomCover = track.coverUri?.contains("/custom_") == true
+            // Always fix files in Music/NihilMusic/, AND also fix tracks where user explicitly set a custom cover!
+            if (!isInDownloads && !hasCustomCover) continue
             if (!audioTagger.isUsableTitle(track.title)) continue
-            if (!audioTagger.needsFix(file, track.title, track.artist)) continue
 
             val coverFile = track.coverUri?.takeIf { it.startsWith("file://") }?.let { cUri ->
                 runCatching { Uri.parse(cUri).path?.let { File(it) } }.getOrNull()?.takeIf { it.exists() && it.length() > 0L }
             }
+            val expectCover = coverFile != null && hasCustomCover
+            if (!audioTagger.needsFix(file, track.title, track.artist, expectEmbeddedCover = expectCover, enforceCleanName = isInDownloads)) {
+                continue
+            }
+            val contentUri = if (track.uri.startsWith("content://")) runCatching { Uri.parse(track.uri) }.getOrNull() else null
             val res = runCatching {
                 audioTagger.retagAndRenameDetailed(
                     srcFile = file,
@@ -473,6 +543,8 @@ class LibraryRepository @Inject constructor(
                     album = track.album,
                     coverFile = coverFile,
                     outputDir = file.parentFile ?: getDownloadsDirectory(),
+                    keepOriginalName = !isInDownloads,
+                    contentUriFallback = contentUri,
                 )
             }.getOrNull() ?: continue
 
@@ -507,7 +579,6 @@ class LibraryRepository @Inject constructor(
      * Also removes database entries for tracks deleted from storage.
      */
     suspend fun scanDeviceAudio(): Int = withContext(Dispatchers.IO) {
-        removeMissingTracks()
         val found = mutableListOf<TrackEntity>()
         val projection = arrayOf(
             MediaStore.Audio.Media._ID,
@@ -607,6 +678,51 @@ class LibraryRepository @Inject constructor(
                 found += extractTrackFromFile(file, sourceUrl = null, sourceType = TrackEntity.SOURCE_OTHER)
             }
         }
+
+        // 0) Relink MOVED files FIRST before deleting missing rows so moving a track between folders
+        //    (e.g. Download/ -> Music/) preserves its track.id, 100% of stats, favorites, playlists & custom cover!
+        val allBeforeCleanup = trackDao.getAll()
+        val foundByUri = found.associateBy { it.uri }
+        val foundByPath = found.filter { !it.filePath.isNullOrBlank() }
+            .associateBy { normalizePath(it.filePath!!) }
+        val takenCandidatePaths = mutableSetOf<String>()
+        val missingCandidates = allBeforeCleanup.filter { !isTrackFileAccessible(it) }
+        for (missing in missingCandidates) {
+            val missingName = missing.filePath?.let { File(it).name }?.lowercase()
+            val missingSongKey = songDedupeKey(missing)
+            // Find an unlinked newly-discovered file matching either exact filename+duration OR songKey+duration
+            val relocated = found.firstOrNull { cand ->
+                val cPath = cand.filePath?.let(::normalizePath) ?: cand.uri
+                if (cPath in takenCandidatePaths) return@firstOrNull false
+                val alreadyInDb = allBeforeCleanup.any { existing ->
+                    existing.id != missing.id && isTrackFileAccessible(existing) &&
+                        (existing.uri == cand.uri || (existing.filePath != null && cand.filePath != null && normalizePath(existing.filePath) == normalizePath(cand.filePath)))
+                }
+                if (alreadyInDb) return@firstOrNull false
+                val durOk = isCompatibleDuration(missing.durationMs, cand.durationMs)
+                val sameFileName = !missingName.isNullOrBlank() &&
+                    cand.filePath?.let { File(it).name.lowercase() } == missingName && durOk
+                val sameSong = missingSongKey != null && songDedupeKey(cand) == missingSongKey && durOk
+                sameFileName || sameSong
+            }
+            if (relocated != null) {
+                val conflict = trackDao.getByUri(relocated.uri)
+                if (conflict == null || conflict.id == missing.id) {
+                    trackDao.update(
+                        missing.copy(
+                            uri = relocated.uri,
+                            filePath = relocated.filePath,
+                        ),
+                    )
+                    takenCandidatePaths += relocated.filePath?.let(::normalizePath) ?: relocated.uri
+                }
+            }
+        }
+        @Suppress("UNUSED_VARIABLE")
+        val unused = foundByUri to foundByPath
+
+        // Now safely delete genuinely missing tracks (no matching moved file exists anywhere on device)
+        removeMissingTracks()
 
         // 1) Deduplicate any existing rows in DB (same filePath AND same normalized song)
         // without deleting physical files automatically during background scan.

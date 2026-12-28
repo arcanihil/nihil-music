@@ -162,16 +162,13 @@ class LibraryViewModel @Inject constructor(
                     skipTrackId = playerController.state.value.currentTrack?.id,
                 )
             }.getOrNull()
-            val removed = runCatching { repository.removeMissingTracks() }.getOrDefault(0)
             val added = runCatching { repository.scanDeviceAudio() }.getOrDefault(0)
             _isScanning.value = false
             _scanMessage.value = when {
                 mig != null && mig.failed > 0 ->
                     "Теги: ок=${mig.tagged}, err=${mig.failed} (${mig.lastError?.take(45).orEmpty()})"
-                mig != null && mig.tagged > 0 -> "Записано тегов: ${mig.tagged}" + if (removed > 0) " • убрано копий: $removed" else ""
-                added > 0 && removed > 0 -> "Новых треков: $added • убрано удалённых: $removed"
+                mig != null && mig.tagged > 0 -> "Записано тегов: ${mig.tagged}"
                 added > 0 -> "Найдено новых треков: $added"
-                removed > 0 -> "Убрано удалённых треков: $removed"
                 else -> "Медиатека актуальна"
             }
         }
@@ -228,19 +225,49 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    fun updateMetadata(track: TrackEntity, title: String, artist: String, album: String) {
+    fun updateMetadata(
+        track: TrackEntity,
+        title: String,
+        artist: String,
+        album: String,
+        onNeedsWritePermission: ((android.content.IntentSender) -> Unit)? = null,
+    ) {
         viewModelScope.launch {
-            val updated = repository.updateTrackMetadata(track.id, title, artist, album)
+            val (updated, sender) = repository.updateTrackMetadataWithResult(track.id, title, artist, album)
             if (updated != null) playerController.notifyTrackUpdated(updated)
+            if (sender != null && onNeedsWritePermission != null) {
+                onNeedsWritePermission(sender)
+            } else if (updated != null) {
+                _scanMessage.value = "Теги сохранены в файл ✓"
+            }
         }
     }
 
-    fun updateTrackCover(track: TrackEntity, imageUri: android.net.Uri) {
+    fun updateTrackCover(
+        track: TrackEntity,
+        imageUri: android.net.Uri,
+        onNeedsWritePermission: ((android.content.IntentSender) -> Unit)? = null,
+    ) {
         viewModelScope.launch {
-            val updated = repository.updateTrackCover(track.id, imageUri)
+            val (updated, sender) = repository.updateTrackCoverWithResult(track.id, imageUri)
             if (updated != null) {
                 playerController.notifyTrackUpdated(updated)
-                _scanMessage.value = "Обложка обновлена"
+                if (sender != null && onNeedsWritePermission != null) {
+                    onNeedsWritePermission(sender)
+                } else {
+                    _scanMessage.value = "Обложка обновлена и вшита в файл ✓"
+                }
+            }
+        }
+    }
+
+    fun onWritePermissionGranted(track: TrackEntity) {
+        viewModelScope.launch {
+            val ok = repository.retryEmbedMetadata(track.id)
+            _scanMessage.value = if (ok) {
+                "Обложка и теги записаны в файл ✓"
+            } else {
+                "Сохранено в приложении, но файл не перезаписан"
             }
         }
     }

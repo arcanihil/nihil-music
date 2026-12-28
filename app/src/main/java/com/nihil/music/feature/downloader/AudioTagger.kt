@@ -1,9 +1,12 @@
 package com.nihil.music.feature.downloader
 
+import android.app.RecoverableSecurityException
 import android.content.ContentValues
 import android.content.Context
+import android.content.IntentSender
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
+import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
 import com.yausername.ffmpeg.FFmpeg
@@ -21,6 +24,7 @@ data class TagResult(
     val file: File,
     val embeddedOk: Boolean,
     val error: String? = null,
+    val needsWritePermission: IntentSender? = null,
 )
 
 /**
@@ -103,13 +107,21 @@ class AudioTagger @Inject constructor(
         return alnumDash && hasDigits && (hasUpper && hasLower)
     }
 
-    fun needsFix(file: File, expectedTitle: String, expectedArtist: String): Boolean {
+    fun needsFix(
+        file: File,
+        expectedTitle: String,
+        expectedArtist: String,
+        expectEmbeddedCover: Boolean = false,
+        enforceCleanName: Boolean = true,
+    ): Boolean {
         if (!file.exists() || !isUsableTitle(expectedTitle)) return false
-        val expectedBase = buildCleanBaseName(expectedArtist, expectedTitle)
-        val curName = file.nameWithoutExtension
-        val nameLooksBad = looksLikeRandomToken(curName) ||
-            (curName != expectedBase && !curName.startsWith("$expectedBase (") && !curName.contains(expectedTitle.take(18), ignoreCase = true))
-        if (nameLooksBad) return true
+        if (enforceCleanName) {
+            val expectedBase = buildCleanBaseName(expectedArtist, expectedTitle)
+            val curName = file.nameWithoutExtension
+            val nameLooksBad = looksLikeRandomToken(curName) ||
+                (curName != expectedBase && !curName.startsWith("$expectedBase (") && !curName.contains(expectedTitle.take(18), ignoreCase = true))
+            if (nameLooksBad) return true
+        }
 
         val retriever = MediaMetadataRetriever()
         return try {
@@ -121,7 +133,8 @@ class AudioTagger @Inject constructor(
                 looksLikeRandomToken(embeddedTitle)
             val artistMissing = expectedArtist.isNotBlank() &&
                 (embeddedArtist.isBlank() || embeddedArtist.equals("<unknown>", ignoreCase = true))
-            titleMissing || artistMissing
+            val coverMissing = expectEmbeddedCover && retriever.embeddedPicture == null
+            titleMissing || artistMissing || coverMissing
         } catch (_: Exception) {
             true
         } finally {
@@ -150,6 +163,8 @@ class AudioTagger @Inject constructor(
         album: String = "",
         coverFile: File? = null,
         outputDir: File = srcFile.parentFile ?: srcFile,
+        keepOriginalName: Boolean = false,
+        contentUriFallback: android.net.Uri? = null,
     ): TagResult = withContext(Dispatchers.IO) {
         if (!srcFile.exists() || !isUsableTitle(title)) {
             return@withContext TagResult(srcFile, embeddedOk = false)
@@ -158,7 +173,11 @@ class AudioTagger @Inject constructor(
         outputDir.mkdirs()
         val ext = srcFile.extension.lowercase().ifBlank { "m4a" }
         val baseName = buildCleanBaseName(artist, title)
-        val targetFile = uniqueTargetFile(outputDir, baseName, ext, excluding = srcFile)
+        val targetFile = if (keepOriginalName) {
+            srcFile
+        } else {
+            uniqueTargetFile(outputDir, baseName, ext, excluding = srcFile)
+        }
 
         // Work inside app cacheDir so ffmpeg never hits external storage temp/rename restrictions
         val workDir = File(context.cacheDir, "tagger").apply { mkdirs() }
@@ -212,30 +231,68 @@ class AudioTagger @Inject constructor(
             val finalFile: File
             if (taggedOk && tmpOut.exists() && tmpOut.length() > 0L) {
                 // Verify target copy succeeds BEFORE deleting source!
-                val stageDest = File(outputDir, ".nihil_swap_${System.nanoTime()}.$ext")
-                tmpOut.copyTo(stageDest, overwrite = true)
-                val swapped = if (targetFile.canonicalPath == srcFile.canonicalPath) {
-                    srcFile.delete()
-                    stageDest.renameTo(targetFile) || runCatching {
-                        stageDest.copyTo(targetFile, overwrite = true)
-                        stageDest.delete()
-                        true
-                    }.getOrDefault(false)
-                } else {
-                    if (targetFile.exists()) targetFile.delete()
-                    val ok = stageDest.renameTo(targetFile) || runCatching {
-                        stageDest.copyTo(targetFile, overwrite = true)
-                        stageDest.delete()
-                        true
-                    }.getOrDefault(false)
-                    if (ok && srcFile.exists()) srcFile.delete()
-                    ok
-                }
-                finalFile = if (swapped && targetFile.exists() && targetFile.length() > 0L) {
-                    targetFile
-                } else {
-                    stageDest.delete()
-                    srcFile
+                val directSwapped = runCatching {
+                    val stageDest = File(outputDir, ".nihil_swap_${System.nanoTime()}.$ext")
+                    tmpOut.copyTo(stageDest, overwrite = true)
+                    val swapped = if (targetFile.canonicalPath == srcFile.canonicalPath) {
+                        srcFile.delete()
+                        stageDest.renameTo(targetFile) || runCatching {
+                            stageDest.copyTo(targetFile, overwrite = true)
+                            stageDest.delete()
+                            true
+                        }.getOrDefault(false)
+                    } else {
+                        if (targetFile.exists()) targetFile.delete()
+                        val ok = stageDest.renameTo(targetFile) || runCatching {
+                            stageDest.copyTo(targetFile, overwrite = true)
+                            stageDest.delete()
+                            true
+                        }.getOrDefault(false)
+                        if (ok && srcFile.exists()) srcFile.delete()
+                        ok
+                    }
+                    if (!swapped) stageDest.delete()
+                    swapped && targetFile.exists() && targetFile.length() > 0L
+                }.getOrDefault(false)
+
+                var writePermissionSender: IntentSender? = null
+                val fallbackOk = if (!directSwapped && contentUriFallback != null) {
+                    try {
+                        context.contentResolver.openOutputStream(contentUriFallback, "rwt")?.use { out ->
+                            tmpOut.inputStream().use { inp -> inp.copyTo(out) }
+                        } != null
+                    } catch (sec: SecurityException) {
+                        writePermissionSender = when {
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> runCatching {
+                                MediaStore.createWriteRequest(context.contentResolver, listOf(contentUriFallback)).intentSender
+                            }.getOrNull()
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sec is RecoverableSecurityException ->
+                                sec.userAction.actionIntent.intentSender
+                            else -> null
+                        }
+                        false
+                    } catch (_: Exception) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            writePermissionSender = runCatching {
+                                MediaStore.createWriteRequest(context.contentResolver, listOf(contentUriFallback)).intentSender
+                            }.getOrNull()
+                        }
+                        false
+                    }
+                } else false
+
+                finalFile = if (directSwapped) targetFile else srcFile
+                if (!directSwapped && !fallbackOk) {
+                    taggedOk = false
+                    errMsg = if (writePermissionSender != null) "Требуется разрешение на изменение файла" else "Нет доступа на запись в файл"
+                    if (writePermissionSender != null) {
+                        return@withContext TagResult(
+                            file = srcFile,
+                            embeddedOk = false,
+                            error = errMsg,
+                            needsWritePermission = writePermissionSender,
+                        )
+                    }
                 }
             } else {
                 // Record error for visibility, still keep filename clean

@@ -160,7 +160,6 @@ class MainActivity : ComponentActivity() {
                             libraryRepository.migrateDownloadedFilesMetadata(
                                 skipTrackId = playerController.state.value.currentTrack?.id,
                             )
-                            libraryRepository.removeMissingTracks()
                             libraryRepository.scanDeviceAudio()
                         }
                     }
@@ -185,7 +184,6 @@ class MainActivity : ComponentActivity() {
                             libraryRepository.migrateDownloadedFilesMetadata(
                                 skipTrackId = playerController.state.value.currentTrack?.id,
                             )
-                            libraryRepository.removeMissingTracks()
                             libraryRepository.scanDeviceAudio()
                         }
                     }
