@@ -157,10 +157,18 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch {
             _isScanning.value = true
             _scanMessage.value = null
+            val mig = runCatching {
+                repository.migrateDownloadedFilesMetadataDetailed(
+                    skipTrackId = playerController.state.value.currentTrack?.id,
+                )
+            }.getOrNull()
             val removed = runCatching { repository.removeMissingTracks() }.getOrDefault(0)
             val added = runCatching { repository.scanDeviceAudio() }.getOrDefault(0)
             _isScanning.value = false
             _scanMessage.value = when {
+                mig != null && mig.failed > 0 ->
+                    "Теги: ок=${mig.tagged}, err=${mig.failed} (${mig.lastError?.take(45).orEmpty()})"
+                mig != null && mig.tagged > 0 -> "Записано тегов: ${mig.tagged}" + if (removed > 0) " • убрано копий: $removed" else ""
                 added > 0 && removed > 0 -> "Новых треков: $added • убрано удалённых: $removed"
                 added > 0 -> "Найдено новых треков: $added"
                 removed > 0 -> "Убрано удалённых треков: $removed"

@@ -646,6 +646,12 @@ class VkAudioExtractor @Inject constructor(
             .find(html)?.groupValues?.getOrNull(1)?.trim()
 
         onProgress(0.32f, "Загрузка аудиопотока VK...")
+        val prelimParts = ogTitle?.split(" — ", " - ", limit = 2)
+        val prelimTitle = parsedMetaTitle?.takeIf { it.isNotBlank() }
+            ?: prelimParts?.getOrNull(1)?.trim()
+            ?: ogTitle?.takeIf { it.isNotBlank() }
+        val prelimArtist = parsedMetaArtist?.takeIf { it.isNotBlank() }
+            ?: (if (prelimParts?.size == 2) prelimParts[0].trim() else null)
         val result = if (finalStreamUrl.contains(".m3u8")) {
             ytDlpEngine.downloadAudio(
                 url = finalStreamUrl,
@@ -660,6 +666,8 @@ class VkAudioExtractor @Inject constructor(
                     "Origin" to "https://vk.ru",
                     "User-Agent" to DESKTOP_UA,
                 ),
+                preferredTitle = prelimTitle?.let(::cleanHtmlText),
+                preferredArtist = prelimArtist?.let(::cleanHtmlText),
                 onProgress = onProgress,
             )
         } else {

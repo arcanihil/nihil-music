@@ -3,6 +3,8 @@
 .kotlin/
 build/
 app/build/
+desktop/build/
+desktop/tools/
 captures/
 *.apk
 *.aab

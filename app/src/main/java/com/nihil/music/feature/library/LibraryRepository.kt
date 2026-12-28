@@ -19,6 +19,7 @@ import com.nihil.music.core.database.StatsDao
 import com.nihil.music.core.database.StatsMigrationHelper
 import com.nihil.music.core.database.TrackDao
 import com.nihil.music.core.database.TrackEntity
+import com.nihil.music.feature.downloader.AudioTagger
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -40,6 +41,7 @@ class LibraryRepository @Inject constructor(
     private val statsDao: StatsDao,
     private val statsMigrationHelper: StatsMigrationHelper,
     private val okHttpClient: OkHttpClient,
+    private val audioTagger: AudioTagger,
 ) {
     private val playlistCoverTick = MutableStateFlow(0)
 
@@ -350,19 +352,42 @@ class LibraryRepository @Inject constructor(
     suspend fun removeMissingTracks(): Int = withContext(Dispatchers.IO) {
         val all = trackDao.getAll()
         var removed = 0
+        val stalePaths = mutableListOf<String>()
         for (track in all) {
             if (!isTrackFileAccessible(track)) {
                 trackDao.deleteById(track.id)
+                track.filePath?.takeIf { it.isNotBlank() && it.contains("NihilMusic", ignoreCase = true) }?.let { stalePaths += it }
                 removed++
+            }
+        }
+        // Also clean matching stale MediaStore entries so other apps & next scan never see ghosts
+        if (stalePaths.isNotEmpty()) {
+            for (path in stalePaths.distinct()) {
+                runCatching {
+                    context.contentResolver.delete(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        "${MediaStore.Audio.Media.DATA} = ?",
+                        arrayOf(path),
+                    )
+                }
             }
         }
         removed
     }
 
     private fun isTrackFileAccessible(track: TrackEntity): Boolean {
+        val fp = track.filePath
+        // If we have a concrete file path (especially inside NihilMusic/), trust the actual filesystem
+        // over stale MediaStore cache rows left after rename/delete!
+        if (!fp.isNullOrBlank()) {
+            val f = File(fp)
+            if (fp.contains("NihilMusic", ignoreCase = true)) {
+                if (!f.exists() || f.length() <= 0L) return false
+            }
+        }
         val rawUri = track.uri
         if (rawUri.startsWith("file://")) {
-            val path = runCatching { Uri.parse(rawUri).path }.getOrNull() ?: track.filePath
+            val path = runCatching { Uri.parse(rawUri).path }.getOrNull() ?: fp
             return !path.isNullOrBlank() && runCatching {
                 val f = File(path)
                 f.exists() && f.length() > 0L
@@ -379,7 +404,13 @@ class LibraryRepository @Inject constructor(
                     null,
                 )?.use { it.moveToFirst() } ?: false
             }.getOrNull()
-            if (inMediaStore == true) return true
+            if (inMediaStore == true) {
+                // Extra guard: if DATA path is known and actually missing on disk, treat as ghost!
+                if (!fp.isNullOrBlank() && !runCatching { File(fp).exists() && File(fp).length() > 0L }.getOrDefault(true)) {
+                    return false
+                }
+                return true
+            }
             return try {
                 context.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { fd ->
                     fd.length != 0L
@@ -390,7 +421,6 @@ class LibraryRepository @Inject constructor(
                 false
             } catch (_: Exception) {
                 // Keep entry on transient I/O or temporary permission errors
-                val fp = track.filePath
                 if (!fp.isNullOrBlank() && fp.contains("NihilMusic", ignoreCase = true)) {
                     File(fp).exists()
                 } else {
@@ -400,6 +430,77 @@ class LibraryRepository @Inject constructor(
         }
         return true
     }
+
+    /**
+     * Automatically fixes existing downloaded files inside Music/NihilMusic/ that still have
+     * random hash filenames (e.g. `0hlcs-5Q3Jzmmyt7feAJ...m4a`) or missing `<unknown>` ID3/MP4 tags.
+     * Idempotent: already-clean files are skipped in <1ms. Preserves track IDs, favorites, playlists & stats.
+     */
+    data class MigrationStats(
+        val tagged: Int,
+        val failed: Int,
+        val lastError: String? = null,
+    )
+
+    suspend fun migrateDownloadedFilesMetadataDetailed(skipTrackId: Long? = null): MigrationStats = withContext(Dispatchers.IO) {
+        val downloadsRoot = runCatching { getDownloadsDirectory().canonicalPath.lowercase() }.getOrNull()
+            ?: return@withContext MigrationStats(0, 0)
+        val allTracks = trackDao.getAll()
+        var tagged = 0
+        var failed = 0
+        var lastErr: String? = null
+
+        for (track in allTracks) {
+            if (track.id == skipTrackId) continue
+            val rawPath = track.filePath ?: continue
+            val file = File(rawPath)
+            if (!file.exists() || !file.isFile) continue
+            val canon = runCatching { file.canonicalPath.lowercase() }.getOrDefault(rawPath.lowercase())
+            if (!canon.startsWith(downloadsRoot) && !canon.contains("/nihilmusic/") && !canon.contains("\\nihilmusic\\")) {
+                continue
+            }
+            if (!audioTagger.isUsableTitle(track.title)) continue
+            if (!audioTagger.needsFix(file, track.title, track.artist)) continue
+
+            val coverFile = track.coverUri?.takeIf { it.startsWith("file://") }?.let { cUri ->
+                runCatching { Uri.parse(cUri).path?.let { File(it) } }.getOrNull()?.takeIf { it.exists() && it.length() > 0L }
+            }
+            val res = runCatching {
+                audioTagger.retagAndRenameDetailed(
+                    srcFile = file,
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    coverFile = coverFile,
+                    outputDir = file.parentFile ?: getDownloadsDirectory(),
+                )
+            }.getOrNull() ?: continue
+
+            val newFile = res.file
+            val newUri = Uri.fromFile(newFile).toString()
+            if (newFile.absolutePath != file.absolutePath) {
+                val conflict = trackDao.getByUri(newUri)
+                if (conflict == null || conflict.id == track.id) {
+                    trackDao.update(
+                        track.copy(
+                            filePath = newFile.absolutePath,
+                            uri = newUri,
+                        ),
+                    )
+                }
+            }
+            if (res.embeddedOk) {
+                tagged++
+            } else {
+                failed++
+                if (!res.error.isNullOrBlank()) lastErr = res.error
+            }
+        }
+        MigrationStats(tagged, failed, lastErr)
+    }
+
+    suspend fun migrateDownloadedFilesMetadata(skipTrackId: Long? = null): Int =
+        migrateDownloadedFilesMetadataDetailed(skipTrackId).tagged
 
     /**
      * Scans device audio library via MediaStore and inserts missing tracks without overwriting existing data.
@@ -459,6 +560,22 @@ class LibraryRepository @Inject constructor(
                         }.getOrNull()
                     }
                     val path = if (dataCol >= 0) cursor.getString(dataCol) else null
+                    // Never import stale MediaStore ghost rows whose backing file no longer exists on disk!
+                    if (!path.isNullOrBlank()) {
+                        val backing = File(path)
+                        if (!backing.exists() || backing.length() <= 0L) {
+                            if (path.contains("NihilMusic", ignoreCase = true)) {
+                                runCatching {
+                                    context.contentResolver.delete(
+                                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                                        "${MediaStore.Audio.Media.DATA} = ?",
+                                        arrayOf(path),
+                                    )
+                                }
+                            }
+                            continue
+                        }
+                    }
                     val addedAt = cursor.getLong(addedCol) * 1000L
 
                     found += TrackEntity(

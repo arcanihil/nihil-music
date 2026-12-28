@@ -157,6 +157,10 @@ class MainActivity : ComponentActivity() {
                     hasAudioPermission = results[audioPermission] == true
                     if (hasAudioPermission) {
                         CoroutineScope(Dispatchers.IO).launch {
+                            libraryRepository.migrateDownloadedFilesMetadata(
+                                skipTrackId = playerController.state.value.currentTrack?.id,
+                            )
+                            libraryRepository.removeMissingTracks()
                             libraryRepository.scanDeviceAudio()
                         }
                     }
@@ -178,6 +182,10 @@ class MainActivity : ComponentActivity() {
                         permissionLauncher.launch(toRequest.toTypedArray())
                     } else {
                         CoroutineScope(Dispatchers.IO).launch {
+                            libraryRepository.migrateDownloadedFilesMetadata(
+                                skipTrackId = playerController.state.value.currentTrack?.id,
+                            )
+                            libraryRepository.removeMissingTracks()
                             libraryRepository.scanDeviceAudio()
                         }
                     }

@@ -34,6 +34,7 @@ class DownloadManager @Inject constructor(
     private val ytDlpEngine: YtDlpEngine,
     private val vkAudioExtractor: VkAudioExtractor,
     private val directHttpEngine: DirectHttpEngine,
+    private val audioTagger: AudioTagger,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<Long, Job>()
@@ -242,8 +243,40 @@ class DownloadManager @Inject constructor(
         }
 
         result.onSuccess { downloaded ->
+            val taggedFile = if (prefs.embedCoverAndTags) {
+                onProgressOrSilent(jobId, 0.96f, "Запись имени и тегов...")
+                val tempCover = downloaded.coverUrl?.takeIf { it.startsWith("http") }?.let { url ->
+                    runCatching {
+                        val conn = java.net.URL(url).openConnection()
+                        conn.connectTimeout = 8000
+                        conn.readTimeout = 8000
+                        val tmp = java.io.File(context.cacheDir, "cov_${jobId}_${System.nanoTime()}.jpg")
+                        conn.getInputStream().use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
+                        tmp.takeIf { it.exists() && it.length() > 0L }
+                    }.getOrNull()
+                }
+                try {
+                    audioTagger.retagAndRename(
+                        srcFile = downloaded.file,
+                        title = downloaded.title,
+                        artist = downloaded.artist,
+                        coverFile = tempCover,
+                        outputDir = outputDir,
+                    )
+                } finally {
+                    tempCover?.delete()
+                }
+            } else {
+                audioTagger.retagAndRename(
+                    srcFile = downloaded.file,
+                    title = downloaded.title,
+                    artist = downloaded.artist,
+                    coverFile = null,
+                    outputDir = outputDir,
+                )
+            }
             val track = libraryRepository.importDownloadedFile(
-                file = downloaded.file,
+                file = taggedFile,
                 fallbackTitle = downloaded.title,
                 fallbackArtist = downloaded.artist,
                 coverUri = downloaded.coverUrl,
@@ -255,7 +288,7 @@ class DownloadManager @Inject constructor(
             }
             downloadDao.markCompleted(
                 id = jobId,
-                outputPath = downloaded.file.absolutePath,
+                outputPath = taggedFile.absolutePath,
                 title = track.title,
                 artist = track.artist,
                 coverUrl = track.coverUri ?: downloaded.coverUrl,
@@ -267,6 +300,12 @@ class DownloadManager @Inject constructor(
                 val message = err.localizedMessage?.take(220) ?: "Неизвестная ошибка загрузки"
                 downloadDao.markFailed(id = jobId, error = message)
             }
+        }
+    }
+
+    private suspend fun onProgressOrSilent(jobId: Long, progress: Float, message: String) {
+        if (!isCancelled(jobId)) {
+            downloadDao.updateProgress(jobId, DownloadJobEntity.STATUS_RUNNING, progress, message)
         }
     }
 

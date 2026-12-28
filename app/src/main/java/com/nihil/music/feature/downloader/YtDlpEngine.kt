@@ -140,6 +140,8 @@ class YtDlpEngine @Inject constructor(
         cookiesFile: File? = null,
         processId: String,
         extraHeaders: Map<String, String> = emptyMap(),
+        preferredTitle: String? = null,
+        preferredArtist: String? = null,
         onProgress: (progress: Float, line: String) -> Unit,
     ): DownloadedAudioResult = withContext(Dispatchers.IO) {
         ensureInitialized()
@@ -163,6 +165,8 @@ class YtDlpEngine @Inject constructor(
                     processId = processId,
                     extraHeaders = extraHeaders,
                     youtubeClientOverride = null,
+                    preferredTitle = preferredTitle,
+                    preferredArtist = preferredArtist,
                     onProgress = onProgress,
                 )
             }
@@ -193,6 +197,8 @@ class YtDlpEngine @Inject constructor(
                         processId = processId,
                         extraHeaders = extraHeaders,
                         youtubeClientOverride = "android_vr,ios,tv_embedded",
+                        preferredTitle = preferredTitle,
+                        preferredArtist = preferredArtist,
                         onProgress = onProgress,
                     )
                 }
@@ -216,6 +222,8 @@ class YtDlpEngine @Inject constructor(
         processId: String,
         extraHeaders: Map<String, String>,
         youtubeClientOverride: String?,
+        preferredTitle: String?,
+        preferredArtist: String?,
         onProgress: (progress: Float, line: String) -> Unit,
     ): DownloadedAudioResult {
         val request = YoutubeDLRequest(url).apply {
@@ -229,7 +237,6 @@ class YtDlpEngine @Inject constructor(
             addOption("--socket-timeout", "20")
             addOption("--retries", "2")
             addOption("--fragment-retries", "2")
-            addOption("--restrict-filenames")
             addOption("--write-info-json")
             addOption("-o", "${tempDir.absolutePath}/%(title).80s.%(ext)s")
             if (embedCoverAndTags) {
@@ -271,8 +278,10 @@ class YtDlpEngine @Inject constructor(
             ?.maxByOrNull { it.lastModified() }
             ?: error("Не удалось найти извлечённый аудиофайл")
 
-        val rawTitle = (info?.track ?: info?.title ?: audioFile.nameWithoutExtension).trim()
-        val rawArtist = (info?.artist ?: info?.creator ?: info?.uploader ?: "").trim()
+        val rawTitle = preferredTitle?.takeIf { it.isNotBlank() }
+            ?: (info?.track ?: info?.title ?: audioFile.nameWithoutExtension).trim()
+        val rawArtist = preferredArtist?.takeIf { it.isNotBlank() }
+            ?: (info?.artist ?: info?.creator ?: info?.uploader ?: "").trim()
         val safeName = sanitizeFilename(
             if (rawArtist.isNotBlank() && !rawTitle.contains(rawArtist, ignoreCase = true)) {
                 "$rawArtist - $rawTitle"
