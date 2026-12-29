@@ -6,6 +6,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nihil.music.core.settings.AppSettings
+import com.nihil.music.core.settings.AppTheme
 import com.nihil.music.core.settings.AudioOutputFormat
 import com.nihil.music.core.settings.AudioQuality
 import com.nihil.music.core.settings.UserPreferences
@@ -81,6 +82,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setShowStars(enabled: Boolean) {
         viewModelScope.launch { appSettings.setShowStars(enabled) }
+    }
+
+    fun setAppTheme(theme: AppTheme) {
+        viewModelScope.launch { appSettings.setAppTheme(theme) }
     }
 
     fun updateYtDlp() {

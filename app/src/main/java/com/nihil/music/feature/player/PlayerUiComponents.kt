@@ -87,7 +87,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -102,6 +104,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
+import com.nihil.music.core.settings.AppTheme
 import com.nihil.music.core.theme.ArcaneAmethyst
 import com.nihil.music.core.theme.ArcaneAmethystGlow
 import com.nihil.music.core.theme.ArcaneBackground
@@ -111,9 +114,11 @@ import com.nihil.music.core.theme.AstralCyan
 import com.nihil.music.core.theme.CelestialGold
 import com.nihil.music.core.theme.DuskSlate
 import com.nihil.music.core.theme.MidnightIndigo
+import com.nihil.music.core.theme.MiniPlayerBackground
 import com.nihil.music.core.theme.MistLavender
 import com.nihil.music.core.theme.StarlightWhite
 import com.nihil.music.core.theme.VoidObsidian
+import com.nihil.music.core.theme.activeAppTheme
 import com.nihil.music.core.ui.TrackCoverArt
 import com.nihil.music.core.ui.formatDurationMs
 
@@ -124,6 +129,7 @@ fun MiniPlayerBar(
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
+    appTheme: AppTheme = activeAppTheme,
 ) {
     val track = state.currentTrack ?: return
     val progress = if (state.durationMs > 0L) {
@@ -137,7 +143,7 @@ fun MiniPlayerBar(
             .clickable(onClick = onExpand),
         shape = RoundedCornerShape(18.dp),
         accentBorder = true,
-        backgroundColor = Color(0xFF0D181B),
+        backgroundColor = MiniPlayerBackground,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // Glowing progress filament along top edge
@@ -183,7 +189,7 @@ fun MiniPlayerBar(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         Spacer(Modifier.width(6.dp))
-                        MiniEqualizerBars(isPlaying = state.isPlaying)
+                        MiniEqualizerBars(isPlaying = state.isPlaying, appTheme = appTheme)
                     }
                     Text(
                         text = track.artist.ifBlank { "Неизвестный исполнитель" },
@@ -221,7 +227,12 @@ fun MiniPlayerBar(
 fun MiniEqualizerBars(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
+    appTheme: AppTheme = activeAppTheme,
 ) {
+    if (appTheme == AppTheme.PRIMARY) {
+        MiniEqualizerWave(isPlaying = isPlaying, modifier = modifier)
+        return
+    }
     val colors = listOf(ArcaneAmethystGlow, AstralCyan, CelestialGold)
 
     if (!isPlaying) {
@@ -281,6 +292,70 @@ fun MiniEqualizerBars(
     }
 }
 
+@Composable
+private fun MiniEqualizerWave(
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val primaryColor = ArcaneAmethystGlow
+    val secondaryColor = AstralCyan
+    val wavePath = remember { Path() }
+
+    val phaseState = if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "mini_wave")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
+            label = "mini_wave_phase",
+        )
+    } else {
+        remember { mutableFloatStateOf(0.4f) }
+    }
+    val ampState = if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "mini_wave_a")
+        transition.animateFloat(
+            initialValue = 0.62f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "mini_wave_amp",
+        )
+    } else {
+        remember { mutableFloatStateOf(0.26f) }
+    }
+
+    Canvas(modifier = modifier.size(width = 20.dp, height = 14.dp)) {
+        val phase = phaseState.value // read inside draw => zero recompositions!
+        val amp = ampState.value
+        val w = size.width
+        val cy = size.height / 2f
+        val maxAmp = size.height * 0.36f * amp
+        val steps = 14
+        val twoPi = (2.0 * PI).toFloat()
+        // Back ribbon
+        wavePath.reset()
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps
+            val env = sin(t * PI).toFloat()
+            val y = cy + sin(t * twoPi * 1.5f - phase) * maxAmp * 0.72f * env
+            val x = t * w
+            if (i == 0) wavePath.moveTo(x, y) else wavePath.lineTo(x, y)
+        }
+        drawPath(wavePath, color = secondaryColor.copy(alpha = 0.72f), style = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round))
+
+        // Front ribbon
+        wavePath.reset()
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps
+            val env = sin(t * PI).toFloat()
+            val y = cy + sin(t * twoPi * 1.5f + phase) * maxAmp * env
+            val x = t * w
+            if (i == 0) wavePath.moveTo(x, y) else wavePath.lineTo(x, y)
+        }
+        drawPath(wavePath, color = primaryColor, style = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round))
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FullPlayerOverlay(
@@ -289,6 +364,7 @@ fun FullPlayerOverlay(
     onSampleVisualizer: (FloatArray) -> Unit,
     isVisualizerLive: Boolean,
     showStars: Boolean,
+    appTheme: AppTheme = activeAppTheme,
     onClose: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
@@ -335,7 +411,7 @@ fun FullPlayerOverlay(
         val context = LocalContext.current
         var targetPrimary by remember { mutableStateOf(ArcaneAmethyst) }
         var targetSecondary by remember { mutableStateOf(AstralCyan) }
-        LaunchedEffect(track.coverUri) {
+        LaunchedEffect(track.coverUri, appTheme) {
             val palette = withContext(Dispatchers.IO) { extractCoverColors(context, track.coverUri) }
             targetPrimary = palette.first
             targetSecondary = palette.second
@@ -355,6 +431,7 @@ fun FullPlayerOverlay(
             showStars = showStars,
             primaryGlow = primaryGlow,
             secondaryGlow = secondaryGlow,
+            appTheme = appTheme,
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
@@ -426,6 +503,7 @@ fun FullPlayerOverlay(
                     onSampleVisualizer = onSampleVisualizer,
                     primaryGlow = primaryGlow,
                     secondaryGlow = secondaryGlow,
+                    appTheme = appTheme,
                 )
 
                 Spacer(Modifier.weight(0.7f))
@@ -897,10 +975,16 @@ private fun ReactiveCoverVisualizer(
     onSampleVisualizer: (FloatArray) -> Unit,
     primaryGlow: Color,
     secondaryGlow: Color,
+    appTheme: AppTheme = activeAppTheme,
 ) {
     val barCount = AudioVisualizerManager.BAR_COUNT
     val targetBars = remember { FloatArray(barCount) { 0.06f } }
     val displayBars = remember { FloatArray(barCount) { 0.06f } }
+    val smoothBars = remember { FloatArray(barCount) { 0.06f } }
+    val waveSamples = 48
+    val ringXs = remember { FloatArray(waveSamples) }
+    val ringYs = remember { FloatArray(waveSamples) }
+    val liquidPath = remember { Path() }
 
     // Continuous angle accumulator: rotates a full 360° smoothly and pauses right where it is (no snapback!)
     var vinylAngle by remember { mutableFloatStateOf(0f) }
@@ -920,30 +1004,52 @@ private fun ReactiveCoverVisualizer(
                 // Full smooth 360° rotation (~24s per graceful vinyl revolution, ~12s for halo ring)
                 vinylAngle = (vinylAngle + dt * 15f) % 360f
                 haloAngle = (haloAngle + dt * 30f) % 360f
-                wavePhase = (wavePhase + dt * 3.2f) % (2f * PI.toFloat())
+                // Slow graceful phase for liquid rings (all multipliers are integers => seamless wrap!)
+                val phaseSpeed = if (appTheme == AppTheme.PRIMARY) 1.55f else 2.8f
+                wavePhase = (wavePhase + dt * phaseSpeed) % (2f * PI.toFloat())
 
                 if (isVisualizerLive) {
                     onSampleVisualizer(targetBars)
                     var bassSum = 0f
+                    val isWaveMode = appTheme == AppTheme.PRIMARY
                     for (i in 0 until barCount) {
                         val target = targetBars[i]
                         val cur = displayBars[i]
-                        // Frame-rate independent interpolation: ultra-responsive attack, silky decay
-                        val rate = if (target > cur) 24f else 10f
-                        val alpha = (dt * rate).coerceIn(0.08f, 0.94f)
+                        // Frame-rate independent interpolation: silky fluid motion for waves, crisp for bars
+                        val rate = if (isWaveMode) {
+                            if (target > cur) 10f else 5.5f
+                        } else {
+                            if (target > cur) 24f else 10f
+                        }
+                        val alpha = (dt * rate).coerceIn(0.05f, 0.90f)
                         val next = cur + (target - cur) * alpha
                         displayBars[i] = next
                         if (i < 8) bassSum += next
+                    }
+                    // Spatial 5-tap smoothing for wave rings so crests flow like liquid, never jagged spikes
+                    if (isWaveMode) {
+                        for (i in 0 until barCount) {
+                            val i2 = (i - 2 + barCount) % barCount
+                            val i1 = (i - 1 + barCount) % barCount
+                            val p1 = (i + 1) % barCount
+                            val p2 = (i + 2) % barCount
+                            smoothBars[i] = displayBars[i2] * 0.12f +
+                                displayBars[i1] * 0.22f +
+                                displayBars[i] * 0.32f +
+                                displayBars[p1] * 0.22f +
+                                displayBars[p2] * 0.12f
+                        }
                     }
                     bassEnergy = (bassSum / 8f).coerceIn(0f, 1f)
                 } else {
                     var bassSum = 0f
                     for (i in 0 until barCount) {
-                        val h1 = sin(wavePhase * 2f + i * 0.52f)
-                        val h2 = sin(wavePhase * 3f - i * 0.92f)
-                        val h3 = cos(wavePhase * 1.4f + i * 0.28f)
+                        val h1 = sin(wavePhase * 2f + i * 0.48f)
+                        val h2 = sin(wavePhase * 3f - i * 0.84f)
+                        val h3 = cos(wavePhase * 1f + i * 0.28f)
                         val next = ((h1 * 0.48f + h2 * 0.34f + h3 * 0.18f + 1f) / 2f).coerceIn(0.08f, 1f)
                         displayBars[i] = next
+                        smoothBars[i] = next
                         if (i < 8) bassSum += next
                     }
                     bassEnergy = (bassSum / 8f).coerceIn(0f, 1f)
@@ -987,53 +1093,131 @@ private fun ReactiveCoverVisualizer(
                 center = center,
             )
 
-            // Unified breathing scale so cover, halo ring, and equalizer bars ALWAYS stay locked together
+            // Unified breathing scale so cover, halo ring, and equalizer ALWAYS stay locked together
             val coverPulse = if (isPlaying) 1f + bassEnergy * 0.032f else 1f
             val coverRadius = (minDim * 0.32f) * coverPulse
             val haloRadius = coverRadius + 7.dp.toPx()
             val innerRadius = haloRadius + 5.dp.toPx()
             val maxBarLen = (minDim * 0.140f)
-            val barStroke = 3.4.dp.toPx()
             val halfBars = barCount / 2
             val quarter = barCount / 4
-            for (i in 0 until barCount) {
-                val theta = (i.toFloat() / barCount) * (2f * PI.toFloat()) - (PI.toFloat() / 2f)
-                // Exact 4-way mirror centered dead-on at 12:00, 3:00, 6:00, and 9:00 (zero leaning!)
-                val distFromTop = minOf(i, barCount - i)
-                val distFromVertical = minOf(distFromTop, halfBars - distFromTop)
-                val specIdx = ((distFromVertical.toFloat() / quarter.coerceAtLeast(1)) * (barCount - 1)).toInt()
-                    .coerceIn(0, barCount - 1)
-                val amp = if (isPlaying) {
-                    displayBars[specIdx].coerceIn(0.10f, 1f)
-                } else {
-                    0.10f
-                }
-                val len = maxBarLen * amp
-                val cosT = cos(theta)
-                val sinT = sin(theta)
-                val start = Offset(cx + innerRadius * cosT, cy + innerRadius * sinT)
-                val end = Offset(cx + (innerRadius + len) * cosT, cy + (innerRadius + len) * sinT)
-                // Symmetric color gradient matching the cover palette (no lopsided stripe shift)
-                val blendT = distFromVertical.toFloat() / quarter.coerceAtLeast(1)
-                val barColor = when {
-                    blendT < 0.5f -> androidx.compose.ui.graphics.lerp(
-                        CelestialGold,
-                        primaryGlow,
-                        blendT * 2f,
-                    )
-                    else -> androidx.compose.ui.graphics.lerp(
-                        primaryGlow,
-                        secondaryGlow,
-                        (blendT - 0.5f) * 2f,
-                    )
-                }.copy(alpha = if (isPlaying) (0.50f + amp * 0.50f).coerceAtMost(1f) else 0.26f)
-                drawLine(
-                    color = barColor,
-                    start = start,
-                    end = end,
-                    strokeWidth = barStroke,
-                    cap = StrokeCap.Round,
+
+            if (appTheme == AppTheme.PRIMARY) {
+                // Organic 3-layer liquid wave rings: ZERO allocations, integer phase loops, spatially smoothed!
+                val midBand = bassEnergy * 0.65f + smoothBars[barCount / 4] * 0.35f
+                val highBand = smoothBars[barCount / 2] * 0.55f + smoothBars[(barCount * 3) / 4] * 0.45f
+                drawLiquidAudioRing(
+                    path = liquidPath,
+                    xs = ringXs,
+                    ys = ringYs,
+                    samples = waveSamples,
+                    cx = cx,
+                    cy = cy,
+                    baseRadius = innerRadius + 2.dp.toPx(),
+                    maxWaveAmp = maxBarLen * 0.88f,
+                    bandEnergy = bassEnergy,
+                    smoothBars = smoothBars,
+                    barCount = barCount,
+                    phase1 = wavePhase,
+                    phase2 = -wavePhase,
+                    lobe1 = 3f,
+                    lobe2 = 5f,
+                    isPlaying = isPlaying,
+                    fillBrush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            primaryGlow.copy(alpha = if (isPlaying) 0.28f else 0.14f),
+                            secondaryGlow.copy(alpha = if (isPlaying) 0.16f else 0.08f),
+                        ),
+                        center = center,
+                        radius = innerRadius + maxBarLen,
+                    ),
+                    strokeColor = secondaryGlow.copy(alpha = if (isPlaying) 0.48f else 0.22f),
+                    strokeWidth = 1.6.dp.toPx(),
                 )
+                drawLiquidAudioRing(
+                    path = liquidPath,
+                    xs = ringXs,
+                    ys = ringYs,
+                    samples = waveSamples,
+                    cx = cx,
+                    cy = cy,
+                    baseRadius = innerRadius + 1.dp.toPx(),
+                    maxWaveAmp = maxBarLen * 0.72f,
+                    bandEnergy = midBand,
+                    smoothBars = smoothBars,
+                    barCount = barCount,
+                    phase1 = -wavePhase + 1.1f,
+                    phase2 = wavePhase * 2f + 0.5f,
+                    lobe1 = 4f,
+                    lobe2 = 3f,
+                    isPlaying = isPlaying,
+                    fillBrush = null,
+                    strokeColor = primaryGlow.copy(alpha = if (isPlaying) 0.90f else 0.36f),
+                    strokeWidth = 2.4.dp.toPx(),
+                )
+                drawLiquidAudioRing(
+                    path = liquidPath,
+                    xs = ringXs,
+                    ys = ringYs,
+                    samples = waveSamples,
+                    cx = cx,
+                    cy = cy,
+                    baseRadius = haloRadius + 2.dp.toPx(),
+                    maxWaveAmp = maxBarLen * 0.44f,
+                    bandEnergy = highBand,
+                    smoothBars = smoothBars,
+                    barCount = barCount,
+                    phase1 = wavePhase * 2f + 2.2f,
+                    phase2 = -wavePhase + 1.7f,
+                    lobe1 = 5f,
+                    lobe2 = 2f,
+                    isPlaying = isPlaying,
+                    fillBrush = null,
+                    strokeColor = CelestialGold.copy(alpha = if (isPlaying) 0.76f else 0.26f),
+                    strokeWidth = 1.7.dp.toPx(),
+                )
+            } else {
+                val barStroke = 3.4.dp.toPx()
+                for (i in 0 until barCount) {
+                    val theta = (i.toFloat() / barCount) * (2f * PI.toFloat()) - (PI.toFloat() / 2f)
+                    // Exact 4-way mirror centered dead-on at 12:00, 3:00, 6:00, and 9:00 (zero leaning!)
+                    val distFromTop = minOf(i, barCount - i)
+                    val distFromVertical = minOf(distFromTop, halfBars - distFromTop)
+                    val specIdx = ((distFromVertical.toFloat() / quarter.coerceAtLeast(1)) * (barCount - 1)).toInt()
+                        .coerceIn(0, barCount - 1)
+                    val amp = if (isPlaying) {
+                        displayBars[specIdx].coerceIn(0.10f, 1f)
+                    } else {
+                        0.10f
+                    }
+                    val len = maxBarLen * amp
+                    val cosT = cos(theta)
+                    val sinT = sin(theta)
+                    val start = Offset(cx + innerRadius * cosT, cy + innerRadius * sinT)
+                    val end = Offset(cx + (innerRadius + len) * cosT, cy + (innerRadius + len) * sinT)
+                    // Symmetric color gradient matching the cover palette (no lopsided stripe shift)
+                    val blendT = distFromVertical.toFloat() / quarter.coerceAtLeast(1)
+                    val barColor = when {
+                        blendT < 0.5f -> androidx.compose.ui.graphics.lerp(
+                            CelestialGold,
+                            primaryGlow,
+                            blendT * 2f,
+                        )
+                        else -> androidx.compose.ui.graphics.lerp(
+                            primaryGlow,
+                            secondaryGlow,
+                            (blendT - 0.5f) * 2f,
+                        )
+                    }.copy(alpha = if (isPlaying) (0.50f + amp * 0.50f).coerceAtMost(1f) else 0.26f)
+                    drawLine(
+                        color = barColor,
+                        start = start,
+                        end = end,
+                        strokeWidth = barStroke,
+                        cap = StrokeCap.Round,
+                    )
+                }
             }
 
             // Rotating sweep halo border locked directly around the cover edge
@@ -1075,6 +1259,76 @@ private fun ReactiveCoverVisualizer(
             iconSize = 62.dp,
         )
     }
+}
+
+/**
+ * Draws a closed, silky-smooth organic liquid wave ring around the cover art.
+ * Reuses pre-allocated [xs]/[ys]/[path] buffers (ZERO heap allocations per frame!) and blends
+ * low-frequency harmonic lobes with spatially smoothed FFT energy so waves never kink or jerk.
+ */
+private fun DrawScope.drawLiquidAudioRing(
+    path: Path,
+    xs: FloatArray,
+    ys: FloatArray,
+    samples: Int,
+    cx: Float,
+    cy: Float,
+    baseRadius: Float,
+    maxWaveAmp: Float,
+    bandEnergy: Float,
+    smoothBars: FloatArray,
+    barCount: Int,
+    phase1: Float,
+    phase2: Float,
+    lobe1: Float,
+    lobe2: Float,
+    isPlaying: Boolean,
+    fillBrush: Brush?,
+    strokeColor: Color,
+    strokeWidth: Float,
+) {
+    val twoPi = (2.0 * PI).toFloat()
+    val halfBars = barCount / 2
+    val quarter = (barCount / 4).coerceAtLeast(1)
+
+    for (i in 0 until samples) {
+        val theta = (i.toFloat() / samples) * twoPi - (PI.toFloat() / 2f)
+        val mirrorIdx = ((i.toFloat() / samples) * barCount).toInt().coerceIn(0, barCount - 1)
+        val distFromTop = minOf(mirrorIdx, barCount - mirrorIdx)
+        val distFromVertical = minOf(distFromTop, halfBars - distFromTop)
+        val specIdx = ((distFromVertical.toFloat() / quarter) * (barCount - 1)).toInt().coerceIn(0, barCount - 1)
+        val localAmp = if (isPlaying) {
+            (smoothBars[specIdx] * 0.55f + bandEnergy * 0.45f).coerceIn(0.06f, 1f)
+        } else {
+            0.08f
+        }
+        val harmonic = if (isPlaying) {
+            (sin(theta * lobe1 + phase1) * 0.34f + cos(theta * lobe2 + phase2) * 0.22f) *
+                (0.35f + localAmp * 0.65f)
+        } else {
+            sin(theta * lobe1 + phase1) * 0.05f
+        }
+        val r = baseRadius + maxWaveAmp * (localAmp * 0.62f + harmonic + 0.14f).coerceAtLeast(0.03f)
+        xs[i] = cx + r * cos(theta)
+        ys[i] = cy + r * sin(theta)
+    }
+
+    path.reset()
+    val startMidX = (xs[samples - 1] + xs[0]) * 0.5f
+    val startMidY = (ys[samples - 1] + ys[0]) * 0.5f
+    path.moveTo(startMidX, startMidY)
+    for (i in 0 until samples) {
+        val next = (i + 1) % samples
+        val midX = (xs[i] + xs[next]) * 0.5f
+        val midY = (ys[i] + ys[next]) * 0.5f
+        path.quadraticTo(xs[i], ys[i], midX, midY)
+    }
+    path.close()
+
+    if (fillBrush != null) {
+        drawPath(path = path, brush = fillBrush)
+    }
+    drawPath(path = path, color = strokeColor, style = Stroke(width = strokeWidth))
 }
 
 /**

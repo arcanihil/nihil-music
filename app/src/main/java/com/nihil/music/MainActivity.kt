@@ -56,6 +56,7 @@ import com.nihil.music.core.settings.AppSettings
 import com.nihil.music.core.theme.ArcaneAmethyst
 import com.nihil.music.core.theme.ArcaneBackground
 import com.nihil.music.core.theme.ArcaneGlassCard
+import com.nihil.music.core.theme.BottomBarBackground
 import com.nihil.music.core.theme.CelestialGold
 import com.nihil.music.core.theme.DuskSlate
 import com.nihil.music.core.theme.NihilMusicTheme
@@ -109,10 +110,10 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            NihilMusicTheme {
-                val prefs by appSettings.preferences.collectAsStateWithLifecycle(
-                    initialValue = com.nihil.music.core.settings.UserPreferences(),
-                )
+            val prefs by appSettings.preferences.collectAsStateWithLifecycle(
+                initialValue = com.nihil.music.core.settings.UserPreferences(),
+            )
+            NihilMusicTheme(appTheme = prefs.appTheme) {
                 val playerState by playerController.state.collectAsStateWithLifecycle()
                 val eqState by equalizerManager.state.collectAsStateWithLifecycle()
                 val isVisualizerLive by visualizerManager.isLive.collectAsStateWithLifecycle()
@@ -204,7 +205,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                ArcaneBackground(showStars = prefs.showStarsBackground) {
+                ArcaneBackground(
+                    showStars = prefs.showStarsBackground,
+                    appTheme = prefs.appTheme,
+                ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         Column(
                             modifier = Modifier
@@ -256,6 +260,7 @@ class MainActivity : ComponentActivity() {
                                 if (playerState.currentTrack != null) {
                                     MiniPlayerBar(
                                         state = playerState,
+                                        appTheme = prefs.appTheme,
                                         onExpand = playerController::openFullPlayer,
                                         onTogglePlay = playerController::togglePlayPause,
                                         onNext = playerController::skipNext,
@@ -283,6 +288,7 @@ class MainActivity : ComponentActivity() {
                             onSampleVisualizer = visualizerManager::copyBarsInto,
                             isVisualizerLive = isVisualizerLive,
                             showStars = prefs.showStarsBackground,
+                            appTheme = prefs.appTheme,
                             onClose = playerController::closeFullPlayer,
                             onTogglePlay = playerController::togglePlayPause,
                             onNext = playerController::skipNext,
@@ -343,7 +349,7 @@ private fun ArcaneBottomNavBar(
             .fillMaxWidth()
             .padding(horizontal = 12.dp),
         shape = RoundedCornerShape(22.dp),
-        backgroundColor = Color(0xFF0A1315),
+        backgroundColor = BottomBarBackground,
     ) {
         Row(
             modifier = Modifier

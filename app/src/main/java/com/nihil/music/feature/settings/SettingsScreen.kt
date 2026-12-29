@@ -5,9 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Download
@@ -46,6 +50,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -57,10 +62,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nihil.music.core.settings.AppTheme
 import com.nihil.music.core.settings.AudioOutputFormat
 import com.nihil.music.core.settings.AudioQuality
 import com.nihil.music.core.theme.ArcaneAmethyst
@@ -74,7 +86,11 @@ import com.nihil.music.core.theme.CrimsonAlert
 import com.nihil.music.core.theme.EmeraldRune
 import com.nihil.music.core.theme.MidnightIndigo
 import com.nihil.music.core.theme.MistLavender
+import com.nihil.music.core.theme.NihilPalette
+import com.nihil.music.core.theme.PrimaryPalette
 import com.nihil.music.core.theme.StarlightWhite
+import kotlin.math.PI
+import kotlin.math.sin
 import com.nihil.music.feature.downloader.VkLoginActivity
 import com.nihil.music.feature.library.LibraryRepository
 
@@ -137,6 +153,25 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = AstralCyan,
                         modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        }
+
+        // Theme selector card
+        item {
+            ArcaneSectionTitle(title = "Оформление")
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AppTheme.entries.forEach { theme ->
+                    ThemePreviewCard(
+                        theme = theme,
+                        selected = state.prefs.appTheme == theme,
+                        onClick = { viewModel.setAppTheme(theme) },
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -315,8 +350,15 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.AutoAwesome, null, tint = CelestialGold)
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Звёздная пыль на фоне", style = MaterialTheme.typography.titleMedium)
-                        Text("Плавная анимация частиц и туманностей", style = MaterialTheme.typography.bodySmall)
+                        val isPrimaryTheme = state.prefs.appTheme == AppTheme.PRIMARY
+                        Text(
+                            if (isPrimaryTheme) "Жидкие волны на фоне" else "Звёздная пыль на фоне",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            if (isPrimaryTheme) "Плавное переливание фиолетовых волн" else "Плавная анимация частиц и туманностей",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                     Switch(
                         checked = state.prefs.showStarsBackground,
@@ -614,5 +656,125 @@ private fun AboutSection(title: String, body: String) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium, color = AstralCyan)
         Text(body, style = MaterialTheme.typography.bodySmall, color = StarlightWhite.copy(alpha = 0.9f))
+    }
+}
+
+@Composable
+private fun ThemePreviewCard(
+    theme: AppTheme,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val pal = if (theme == AppTheme.PRIMARY) PrimaryPalette else NihilPalette
+    val borderBrush = if (selected) {
+        Brush.linearGradient(listOf(pal.primaryGlow, pal.secondary))
+    } else {
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.04f)))
+    }
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = pal.surface,
+        border = BorderStroke(if (selected) 2.dp else 1.dp, borderBrush),
+        tonalElevation = 0.dp,
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Brush.verticalGradient(listOf(pal.voidObsidian, pal.midnightIndigo, pal.voidObsidian))),
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(pal.primary.copy(alpha = 0.45f), Color.Transparent),
+                            center = Offset(w * 0.28f, h * 0.25f),
+                            radius = w * 0.72f,
+                        ),
+                        radius = w * 0.72f,
+                        center = Offset(w * 0.28f, h * 0.25f),
+                    )
+                    if (theme == AppTheme.PRIMARY) {
+                        // Miniature liquid purple wave preview
+                        val p1 = Path().apply {
+                            moveTo(0f, h * 0.62f)
+                            for (i in 0..16) {
+                                val t = i / 16f
+                                lineTo(t * w, h * 0.58f + sin(t * 2f * PI.toFloat() * 1.4f) * h * 0.12f)
+                            }
+                            lineTo(w, h)
+                            lineTo(0f, h)
+                            close()
+                        }
+                        drawPath(p1, color = pal.primaryDeep.copy(alpha = 0.75f))
+                        val p2 = Path().apply {
+                            moveTo(0f, h * 0.76f)
+                            for (i in 0..16) {
+                                val t = i / 16f
+                                lineTo(t * w, h * 0.74f + sin(t * 2f * PI.toFloat() * 1.8f + 1.4f) * h * 0.10f)
+                            }
+                            lineTo(w, h)
+                            lineTo(0f, h)
+                            close()
+                        }
+                        drawPath(p2, color = pal.primary.copy(alpha = 0.55f))
+                        drawPath(
+                            p2,
+                            color = pal.secondary.copy(alpha = 0.70f),
+                            style = Stroke(width = 1.4.dp.toPx()),
+                        )
+                    } else {
+                        // Miniature starlight & radial glow preview
+                        val dots = listOf(
+                            Offset(w * 0.20f, h * 0.34f) to 1.8.dp.toPx(),
+                            Offset(w * 0.72f, h * 0.28f) to 1.4.dp.toPx(),
+                            Offset(w * 0.84f, h * 0.66f) to 1.6.dp.toPx(),
+                            Offset(w * 0.42f, h * 0.74f) to 1.2.dp.toPx(),
+                            Offset(w * 0.58f, h * 0.48f) to 2.0.dp.toPx(),
+                        )
+                        dots.forEach { (pt, r) ->
+                            drawCircle(color = pal.secondarySoft.copy(alpha = 0.65f), radius = r, center = pt)
+                        }
+                        drawCircle(
+                            color = pal.tertiary.copy(alpha = 0.80f),
+                            radius = 10.dp.toPx(),
+                            center = Offset(w * 0.50f, h * 0.50f),
+                            style = Stroke(width = 1.4.dp.toPx()),
+                        )
+                    }
+                }
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = pal.secondary,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(18.dp),
+                    )
+                }
+            }
+            Column {
+                Text(
+                    text = theme.label,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = pal.starlightWhite,
+                )
+                Text(
+                    text = theme.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = pal.mistLavender,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }

@@ -44,6 +44,8 @@ class LibraryRepository @Inject constructor(
     private val audioTagger: AudioTagger,
 ) {
     private val playlistCoverTick = MutableStateFlow(0)
+    // Avoid re-running MediaMetadataRetriever on the same unchanged file that has no embedded cover
+    private val noEmbeddedCoverCache = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     val allTracks: Flow<List<TrackEntity>> = trackDao.observeAll()
     val favoriteTracks: Flow<List<TrackEntity>> = trackDao.observeFavorites()
@@ -611,6 +613,8 @@ class LibraryRepository @Inject constructor(
 
                 val albumArtBase = Uri.parse("content://media/external/audio/albumart")
                 val validAlbumArtCache = mutableMapOf<Long, String?>()
+                val albumIdByUri = mutableMapOf<String, Long>()
+                val albumIdCounts = mutableMapOf<Long, Int>()
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
@@ -623,13 +627,6 @@ class LibraryRepository @Inject constructor(
                         .takeIf { it != "<unknown>" }.orEmpty()
                     val duration = cursor.getLong(durCol).coerceAtLeast(0L)
                     if (duration < 5_000L) continue
-                    val albumId = cursor.getLong(albumIdCol)
-                    val coverUri = validAlbumArtCache.getOrPut(albumId) {
-                        val candidate = ContentUris.withAppendedId(albumArtBase, albumId)
-                        runCatching {
-                            context.contentResolver.openFileDescriptor(candidate, "r")?.use { candidate.toString() }
-                        }.getOrNull()
-                    }
                     val path = if (dataCol >= 0) cursor.getString(dataCol) else null
                     // Never import stale MediaStore ghost rows whose backing file no longer exists on disk!
                     if (!path.isNullOrBlank()) {
@@ -646,6 +643,15 @@ class LibraryRepository @Inject constructor(
                             }
                             continue
                         }
+                    }
+                    val albumId = cursor.getLong(albumIdCol)
+                    albumIdByUri[contentUri.toString()] = albumId
+                    albumIdCounts[albumId] = (albumIdCounts[albumId] ?: 0) + 1
+                    val coverUri = validAlbumArtCache.getOrPut(albumId) {
+                        val candidate = ContentUris.withAppendedId(albumArtBase, albumId)
+                        runCatching {
+                            context.contentResolver.openFileDescriptor(candidate, "r")?.use { candidate.toString() }
+                        }.getOrNull()
                     }
                     val addedAt = cursor.getLong(addedCol) * 1000L
 
@@ -664,6 +670,41 @@ class LibraryRepository @Inject constructor(
                         },
                         addedAt = if (addedAt > 0L) addedAt else System.currentTimeMillis(),
                     )
+                }
+
+                // Never blindly trust Android MediaStore's shared folder/album albumart cache:
+                // songs sharing ALBUM="Download"/"NihilMusic" or the same album_id get ANOTHER song's cover!
+                // Prefer each file's own embedded picture, and drop unsafe shared albumart URIs.
+                val existingSnapshot = trackDao.getAll()
+                val existingSnapByUri = existingSnapshot.associateBy { it.uri }
+                val existingSnapByPath = existingSnapshot.filter { !it.filePath.isNullOrBlank() }
+                    .associateBy { normalizePath(it.filePath!!) }
+                for (i in found.indices) {
+                    val item = found[i]
+                    val existingSnap = existingSnapByUri[item.uri]
+                        ?: item.filePath?.let { existingSnapByPath[normalizePath(it)] }
+                    // Fast path: existing track already has a real local/custom/remote cover (not shared albumart)
+                    if (existingSnap != null &&
+                        hasReadableCover(existingSnap.coverUri) &&
+                        !isSharedMediaStoreAlbumArt(existingSnap.coverUri)
+                    ) {
+                        continue
+                    }
+                    val backing = item.filePath?.let(::File)?.takeIf { it.exists() && it.isFile }
+                    val embeddedCover = backing?.let(::extractEmbeddedCoverToCache)
+                    val albumId = albumIdByUri[item.uri]
+                    val isUnsafeSharedArt = isSharedMediaStoreAlbumArt(item.coverUri) && (
+                        isGenericFolderAlbum(item.album) ||
+                            (albumId != null && (albumIdCounts[albumId] ?: 0) > 1)
+                        )
+                    val safeCover = when {
+                        embeddedCover != null -> embeddedCover
+                        isUnsafeSharedArt -> null
+                        else -> item.coverUri
+                    }
+                    if (safeCover != item.coverUri) {
+                        found[i] = item.copy(coverUri = safeCover)
+                    }
                 }
             }
         }
@@ -742,8 +783,8 @@ class LibraryRepository @Inject constructor(
         val toInsert = mutableListOf<TrackEntity>()
         val pendingBySongKey = mutableMapOf<String, MutableList<TrackEntity>>()
 
-        // Prefer candidates with readable cover art so the richer copy wins if two files appear together
-        val orderedFound = found.sortedByDescending { if (!it.coverUri.isNullOrBlank()) 1 else 0 }
+        // Prefer candidates with real per-file cover art over shared MediaStore albumart
+        val orderedFound = found.sortedByDescending { coverPriority(it.coverUri) }
         orderedFound.forEach { candidate ->
             val normPath = candidate.filePath?.let(::normalizePath)
             val sk = songDedupeKey(candidate)
@@ -762,16 +803,20 @@ class LibraryRepository @Inject constructor(
                 }
             } else {
                 val needArtistFix = existing.artist.isBlank() && candidate.artist.isNotBlank()
+                val existingIsSharedArt = isSharedMediaStoreAlbumArt(existing.coverUri)
+                val needReplaceSharedWithReal = existingIsSharedArt &&
+                    !candidate.coverUri.isNullOrBlank() &&
+                    !isSharedMediaStoreAlbumArt(candidate.coverUri)
                 val needCoverCleanup = existingByExact != null &&
-                    existing.coverUri != null &&
-                    existing.coverUri.startsWith("content://media/external/audio/albumart") &&
+                    existingIsSharedArt &&
                     candidate.coverUri == null
                 val needBetterCover = !hasReadableCover(existing.coverUri) && hasReadableCover(candidate.coverUri)
-                if (needArtistFix || needCoverCleanup || needBetterCover) {
+                if (needArtistFix || needReplaceSharedWithReal || needCoverCleanup || needBetterCover) {
                     val upgraded = existing.copy(
                         title = if (needArtistFix) candidate.title else existing.title,
                         artist = if (needArtistFix) candidate.artist else existing.artist,
                         coverUri = when {
+                            needReplaceSharedWithReal -> candidate.coverUri
                             needCoverCleanup -> null
                             needBetterCover -> candidate.coverUri
                             else -> existing.coverUri
@@ -787,6 +832,21 @@ class LibraryRepository @Inject constructor(
                         }
                     }
                 }
+            }
+        }
+        // Final safety sweep: fix any remaining DB track still pointing at shared MediaStore albumart
+        // (e.g. files whose backing path was updated or missed in the MediaStore cursor join).
+        val postAll = trackDao.getAll()
+        val albumArtCountsDb = postAll.filter { isSharedMediaStoreAlbumArt(it.coverUri) }
+            .groupingBy { it.coverUri!! }.eachCount()
+        for (track in postAll) {
+            if (!isSharedMediaStoreAlbumArt(track.coverUri)) continue
+            val backing = track.filePath?.let(::File)?.takeIf { it.exists() && it.isFile }
+            val embedded = backing?.let(::extractEmbeddedCoverToCache)
+            if (embedded != null) {
+                trackDao.update(track.copy(coverUri = embedded))
+            } else if (isGenericFolderAlbum(track.album) || (albumArtCountsDb[track.coverUri] ?: 0) > 1) {
+                trackDao.update(track.copy(coverUri = null))
             }
         }
         if (toInsert.isEmpty()) return@withContext 0
@@ -830,7 +890,7 @@ class LibraryRepository @Inject constructor(
                 if (cluster.size < 2) continue
                 val sorted = cluster.sortedWith(
                     compareByDescending<TrackEntity> { if (it.isFavorite) 1 else 0 }
-                        .thenByDescending { if (hasReadableCover(it.coverUri)) 1 else 0 }
+                        .thenByDescending { coverPriority(it.coverUri) }
                         .thenByDescending { sourcePriority(it.sourceType) }
                         .thenByDescending { if (it.durationMs > 0L) 1 else 0 }
                         .thenBy { it.addedAt },
@@ -840,8 +900,11 @@ class LibraryRepository @Inject constructor(
                 val dupes = sorted.drop(1)
 
                 val anyFav = dupes.any { it.isFavorite }
-                val bestCover = keep.coverUri?.takeIf(::hasReadableCover)
-                    ?: dupes.firstNotNullOfOrNull { it.coverUri?.takeIf(::hasReadableCover) }
+                val bestCandidateCover = (listOf(keep) + dupes)
+                    .maxByOrNull { coverPriority(it.coverUri) }
+                    ?.coverUri
+                    ?.takeIf(::hasReadableCover)
+                val bestCover = bestCandidateCover ?: keep.coverUri?.takeIf(::hasReadableCover)
                 val bestAlbum = keep.album.ifBlank { dupes.firstNotNullOfOrNull { it.album.takeIf(String::isNotBlank) }.orEmpty() }
                 if ((anyFav && !keep.isFavorite) || bestCover != keep.coverUri || bestAlbum != keep.album) {
                     keep = keep.copy(
@@ -884,6 +947,87 @@ class LibraryRepository @Inject constructor(
 
     private fun isCompatibleDuration(aMs: Long, bMs: Long): Boolean =
         aMs == 0L || bMs == 0L || kotlin.math.abs(aMs - bMs) <= 4_000L
+
+    private fun isSharedMediaStoreAlbumArt(coverUri: String?): Boolean =
+        coverUri?.startsWith("content://media/external/audio/albumart") == true
+
+    private fun isGenericFolderAlbum(album: String?): Boolean {
+        val norm = album.orEmpty().trim().lowercase()
+        return norm.isBlank() || norm in setOf(
+            "download",
+            "downloads",
+            "music",
+            "nihilmusic",
+            "nihil music",
+            "telegram",
+            "telegram audio",
+            "vk",
+            "vkmusic",
+            "vk music",
+            "audio",
+            "sound",
+            "recordings",
+            "unknown",
+            "<unknown>",
+            "загрузки",
+            "музыка",
+            "аудио",
+        )
+    }
+
+    private fun coverPriority(coverUri: String?): Int {
+        if (!hasReadableCover(coverUri)) return 0
+        val uri = coverUri!!
+        return when {
+            uri.contains("/custom_") -> 3
+            uri.startsWith("file://") || uri.startsWith("http") -> 2
+            isSharedMediaStoreAlbumArt(uri) -> 1
+            else -> 2
+        }
+    }
+
+    private fun coverHashKey(file: File): String {
+        val canon = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(canon.toByteArray())
+        return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Extracts the real cover art embedded inside a specific audio file into internal cache storage.
+     * Uses a path-hash + lastModified filename so different songs never collide and Coil automatically
+     * refreshes whenever the file is retagged on disk.
+     */
+    private fun extractEmbeddedCoverToCache(file: File): String? {
+        if (!file.exists() || !file.isFile) return null
+        val mtime = file.lastModified()
+        val hash = coverHashKey(file)
+        val cacheKey = "$hash|$mtime|${file.length()}"
+        val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
+        val targetFile = File(coversDir, "emb_${hash}_$mtime.jpg")
+        if (targetFile.exists() && targetFile.length() > 0L) {
+            return Uri.fromFile(targetFile).toString()
+        }
+        if (cacheKey in noEmbeddedCoverCache) return null
+
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val embeddedPic = retriever.embeddedPicture
+            if (embeddedPic != null && embeddedPic.isNotEmpty()) {
+                coversDir.listFiles { f -> f.name.startsWith("emb_${hash}_") }?.forEach { it.delete() }
+                targetFile.writeBytes(embeddedPic)
+                Uri.fromFile(targetFile).toString()
+            } else {
+                noEmbeddedCoverCache += cacheKey
+                null
+            }
+        } catch (_: Exception) {
+            noEmbeddedCoverCache += cacheKey
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
 
     private fun hasReadableCover(coverUri: String?): Boolean {
         if (coverUri.isNullOrBlank()) return false
@@ -937,14 +1081,17 @@ class LibraryRepository @Inject constructor(
             // Prefer rich downloaded entries (YT / VK / direct) over generic WEB / local scans
             val sorted = dupes.sortedWith(
                 compareByDescending<TrackEntity> { if (it.isFavorite) 1 else 0 }
-                    .thenByDescending { if (hasReadableCover(it.coverUri)) 1 else 0 }
+                    .thenByDescending { coverPriority(it.coverUri) }
                     .thenByDescending { sourcePriority(it.sourceType) },
             )
             var keep = sorted.first()
             val rest = sorted.drop(1)
             val anyFav = rest.any { it.isFavorite }
-            val bestCover = keep.coverUri?.takeIf(::hasReadableCover)
-                ?: rest.firstNotNullOfOrNull { it.coverUri?.takeIf(::hasReadableCover) }
+            val bestCover = (listOf(keep) + rest)
+                .maxByOrNull { coverPriority(it.coverUri) }
+                ?.coverUri
+                ?.takeIf(::hasReadableCover)
+                ?: keep.coverUri?.takeIf(::hasReadableCover)
             if ((anyFav && !keep.isFavorite) || bestCover != keep.coverUri) {
                 keep = keep.copy(isFavorite = keep.isFavorite || anyFav, coverUri = bestCover)
                 trackDao.update(keep)
@@ -1062,12 +1209,9 @@ class LibraryRepository @Inject constructor(
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()?.let { duration = it }
 
-            val embeddedPic = retriever.embeddedPicture
-            if (embeddedPic != null && embeddedPic.isNotEmpty()) {
-                val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
-                val coverFile = File(coversDir, "${file.nameWithoutExtension.hashCode()}.jpg")
-                coverFile.writeBytes(embeddedPic)
-                coverUri = Uri.fromFile(coverFile).toString()
+            val embeddedUri = extractEmbeddedCoverToCache(file)
+            if (embeddedUri != null) {
+                coverUri = embeddedUri
             } else if (!fallbackCoverUri.isNullOrBlank() && fallbackCoverUri.startsWith("http")) {
                 // Download remote cover art locally so it works 100% offline & in Media3 notifications
                 runCatching {
@@ -1077,7 +1221,8 @@ class LibraryRepository @Inject constructor(
                             val bytes = resp.body.bytes()
                             if (bytes.isNotEmpty()) {
                                 val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
-                                val coverFile = File(coversDir, "${file.nameWithoutExtension.hashCode()}.jpg")
+                                val hash = coverHashKey(file)
+                                val coverFile = File(coversDir, "dl_${hash}.jpg")
                                 coverFile.writeBytes(bytes)
                                 coverUri = Uri.fromFile(coverFile).toString()
                             }

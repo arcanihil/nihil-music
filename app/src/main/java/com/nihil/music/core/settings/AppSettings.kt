@@ -32,6 +32,11 @@ enum class AudioOutputFormat(val extension: String, val label: String) {
     OPUS("opus", "Opus (минимальный размер)"),
 }
 
+enum class AppTheme(val label: String, val subtitle: String) {
+    NIHIL("Nihil", "Аквамарин • лучи"),
+    PRIMARY("Primary", "Фиолетовый • волны"),
+}
+
 enum class AudioQuality(val ytDlpQuality: String, val label: String) {
     BEST("0", "Максимальное"),
     HIGH("192K", "Высокое (192 kbps)"),
@@ -57,6 +62,7 @@ data class UserPreferences(
     val lastQueueIds: List<Long> = emptyList(),
     val playbackSpeed: Float = 1.0f,
     val showStarsBackground: Boolean = true,
+    val appTheme: AppTheme = AppTheme.NIHIL,
 )
 
 @Singleton
@@ -76,6 +82,7 @@ class AppSettings @Inject constructor(
         val LAST_QUEUE_IDS = stringPreferencesKey("last_queue_ids")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val SHOW_STARS = booleanPreferencesKey("show_stars")
+        val APP_THEME = stringPreferencesKey("app_theme")
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
         val EQ_PRESET = stringPreferencesKey("eq_preset")
         val EQ_BANDS = stringPreferencesKey("eq_bands")
@@ -102,6 +109,9 @@ class AppSettings @Inject constructor(
         val qual = prefs[Keys.AUDIO_QUALITY]?.let { raw ->
             AudioQuality.entries.firstOrNull { it.name == raw }
         } ?: AudioQuality.BEST
+        val theme = prefs[Keys.APP_THEME]?.let { raw ->
+            AppTheme.entries.firstOrNull { it.name == raw }
+        } ?: AppTheme.NIHIL
         val queueIds = prefs[Keys.LAST_QUEUE_IDS]
             ?.split(",")
             ?.mapNotNull { it.trim().toLongOrNull() }
@@ -118,6 +128,7 @@ class AppSettings @Inject constructor(
             lastQueueIds = queueIds,
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
             showStarsBackground = prefs[Keys.SHOW_STARS] ?: true,
+            appTheme = theme,
         )
     }
 
@@ -139,6 +150,10 @@ class AppSettings @Inject constructor(
 
     suspend fun setShowStars(enabled: Boolean) {
         context.nihilDataStore.edit { it[Keys.SHOW_STARS] = enabled }
+    }
+
+    suspend fun setAppTheme(theme: AppTheme) {
+        context.nihilDataStore.edit { it[Keys.APP_THEME] = theme.name }
     }
 
     suspend fun setPlaybackSpeed(speed: Float) {
