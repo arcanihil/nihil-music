@@ -63,14 +63,23 @@ interface TrackDao {
     @Update
     suspend fun update(track: TrackEntity)
 
+    @Update
+    suspend fun updateAll(tracks: List<TrackEntity>)
+
     @Query("UPDATE tracks SET isFavorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: Long, favorite: Boolean)
 
     @Query("UPDATE tracks SET title = :title, artist = :artist, album = :album WHERE id = :id")
     suspend fun updateMetadata(id: Long, title: String, artist: String, album: String)
 
+    @Query("UPDATE tracks SET artist = :targetArtist WHERE id IN (:ids)")
+    suspend fun updateArtistForIds(ids: List<Long>, targetArtist: String)
+
     @Query("DELETE FROM tracks WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM tracks WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
 
     @Query("SELECT COUNT(*) FROM tracks")
     fun observeCount(): Flow<Int>
@@ -95,6 +104,15 @@ interface PlaylistDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addTrackToPlaylist(ref: PlaylistTrackCrossRef)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun addTracksToPlaylist(refs: List<PlaylistTrackCrossRef>)
+
+    @Query("SELECT * FROM playlist_tracks")
+    suspend fun getAllCrossRefs(): List<PlaylistTrackCrossRef>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllCrossRefs(refs: List<PlaylistTrackCrossRef>)
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
@@ -151,6 +169,12 @@ data class TrackPlayCount(
     val playCount: Int,
 )
 
+data class TrackAggregateStat(
+    val trackId: Long,
+    val playCount: Int,
+    val totalListenedMs: Long,
+)
+
 @Dao
 interface StatsDao {
     @Insert
@@ -159,11 +183,35 @@ interface StatsDao {
     @Insert
     suspend fun insertSessions(sessions: List<PlaybackSessionEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSessionsIgnore(sessions: List<PlaybackSessionEntity>)
+
     @Query("SELECT trackId, SUM(CASE WHEN countedAsPlay = 1 THEN 1 ELSE 0 END) AS playCount FROM playback_sessions GROUP BY trackId")
     fun observePlayCountsByTrack(): Flow<List<TrackPlayCount>>
 
     @Query("SELECT * FROM playback_sessions ORDER BY startedAt DESC")
     suspend fun getAllSessions(): List<PlaybackSessionEntity>
+
+    @Query(
+        """
+        SELECT * FROM playback_sessions
+        WHERE startedAt >= :fromMs AND startedAt < :toMs
+        ORDER BY startedAt ASC
+        """,
+    )
+    suspend fun getSessionsInRange(fromMs: Long, toMs: Long): List<PlaybackSessionEntity>
+
+    @Query(
+        """
+        SELECT trackId,
+               SUM(CASE WHEN countedAsPlay = 1 THEN 1 ELSE 0 END) AS playCount,
+               SUM(listenedMs) AS totalListenedMs
+        FROM playback_sessions
+        WHERE startedAt >= :fromMs AND startedAt < :toMs AND listenedMs > 0
+        GROUP BY trackId
+        """,
+    )
+    suspend fun getTrackAggregatesInRange(fromMs: Long, toMs: Long): List<TrackAggregateStat>
 
     @Query(
         """
@@ -225,6 +273,9 @@ interface StatsDao {
         """,
     )
     suspend fun getTopArtists(fromMs: Long, toMs: Long, limit: Int = 8): List<TopArtistStat>
+
+    @Query("SELECT DISTINCT date(startedAt / 1000, 'unixepoch', 'localtime') FROM playback_sessions WHERE listenedMs >= 10000 ORDER BY 1 DESC")
+    suspend fun getListeningDaysLocal(): List<String>
 
     @Query("SELECT DISTINCT startedAt FROM playback_sessions WHERE listenedMs >= 10000 ORDER BY startedAt DESC")
     suspend fun getListeningTimestamps(): List<Long>

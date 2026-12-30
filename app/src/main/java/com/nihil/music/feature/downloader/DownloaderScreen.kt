@@ -1,5 +1,9 @@
 package com.nihil.music.feature.downloader
 
+import android.app.Activity
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +32,7 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
@@ -85,6 +90,41 @@ fun DownloaderScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val vkCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data ?: return@rememberLauncherForActivityResult
+            val streamUrl = data.getStringExtra(VkTrackCaptureActivity.EXTRA_STREAM_URL).orEmpty()
+            val reloadTrackUrl = data.getStringExtra(VkTrackCaptureActivity.EXTRA_RELOAD_TRACK_URL).orEmpty()
+            val oldJobId = data.getLongExtra(VkTrackCaptureActivity.EXTRA_JOB_ID, -1L)
+            if (streamUrl.isNotBlank()) {
+                viewModel.retryWithCapturedVkStream(
+                    oldJobId = oldJobId,
+                    sourceUrl = data.getStringExtra(VkTrackCaptureActivity.EXTRA_SOURCE_URL).orEmpty(),
+                    streamUrl = streamUrl,
+                    title = data.getStringExtra(VkTrackCaptureActivity.EXTRA_TITLE),
+                    artist = data.getStringExtra(VkTrackCaptureActivity.EXTRA_ARTIST),
+                    coverUrl = data.getStringExtra(VkTrackCaptureActivity.EXTRA_COVER_URL),
+                )
+            } else if (reloadTrackUrl.isNotBlank()) {
+                viewModel.retryWithReloadTrackUrl(
+                    oldJobId = oldJobId,
+                    trackUrlWithHashes = reloadTrackUrl,
+                    title = data.getStringExtra(VkTrackCaptureActivity.EXTRA_TITLE),
+                    artist = data.getStringExtra(VkTrackCaptureActivity.EXTRA_ARTIST),
+                )
+            }
+        }
+    }
+    val openVkCapture: (String, Long) -> Unit = { url, jobId ->
+        val intent = Intent(context, VkTrackCaptureActivity::class.java).apply {
+            putExtra(VkTrackCaptureActivity.EXTRA_TRACK_URL, url)
+            putExtra(VkTrackCaptureActivity.EXTRA_JOB_ID, jobId)
+        }
+        vkCaptureLauncher.launch(intent)
+    }
     val failedJobs = state.jobs.filter { it.status == DownloadJobEntity.STATUS_FAILED }
     val activeJobs = state.jobs
         .filter { it.status == DownloadJobEntity.STATUS_RUNNING || it.status == DownloadJobEntity.STATUS_QUEUED }
@@ -213,6 +253,33 @@ fun DownloaderScreen(
                     }
                 }
 
+                Spacer(Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        if (state.vkConnected) {
+                            openVkCapture("https://m.vk.ru/audio", -1L)
+                        } else {
+                            onOpenSettings()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = StarlightWhite,
+                        containerColor = VoidObsidian.copy(alpha = 0.28f),
+                    ),
+                ) {
+                    Icon(Icons.Rounded.LibraryMusic, null, tint = CelestialGold, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (state.vkConnected) "Скачать из VK Музыки" else "Скачать из VK Музыки (нужен вход)",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+
                 state.feedbackMessage?.let { msg ->
                     Spacer(Modifier.height(8.dp))
                     Text(msg, style = MaterialTheme.typography.bodySmall, color = EmeraldRune)
@@ -311,6 +378,7 @@ fun DownloaderScreen(
                         DownloadJobCard(
                             job = job,
                             onRetry = { viewModel.retry(job) },
+                            onOpenInVk = { openVkCapture(job.url, job.id) },
                             onCancel = { viewModel.cancel(job.id) },
                             onDelete = { viewModel.delete(job.id) },
                         )
@@ -351,6 +419,7 @@ fun DownloaderScreen(
                         DownloadJobCard(
                             job = job,
                             onRetry = { viewModel.retry(job) },
+                            onOpenInVk = { openVkCapture(job.url, job.id) },
                             onCancel = { viewModel.cancel(job.id) },
                             onDelete = { viewModel.delete(job.id) },
                         )
@@ -376,6 +445,7 @@ fun DownloaderScreen(
 private fun DownloadJobCard(
     job: DownloadJobEntity,
     onRetry: () -> Unit,
+    onOpenInVk: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -501,7 +571,24 @@ private fun DownloadJobCard(
                         }
                     }
                 }
+                val isVkTrack = job.url.lowercase().let { it.contains("vk.ru/") || it.contains("vk.com/") }
                 Spacer(Modifier.height(8.dp))
+                if (isVkTrack) {
+                    Button(
+                        onClick = onOpenInVk,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(36.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ArcaneAmethyst.copy(alpha = 0.85f)),
+                    ) {
+                        Icon(Icons.Rounded.LibraryMusic, null, tint = StarlightWhite, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Открыть в VK и перехватить", color = StarlightWhite, style = MaterialTheme.typography.labelMedium)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -542,8 +629,8 @@ private fun summarizeDownloadError(raw: String): Pair<String, Boolean> {
     val short = when {
         lower.contains("remixsid") || lower.contains("войдите в аккаунт vk") || lower.contains("повторный вход") ->
             "Нужна авторизация в VK (Настройки → VK Музыка)"
-        lower.contains("bad_hash") ->
-            "Ключ трека VK устарел — нажмите «Повторить» или добавьте ссылку заново"
+        lower.contains("bad_hash") || lower.contains("owner=nolist") ->
+            "VK скрыл одиночную ссылку — нажмите «Открыть в VK» и запустите трек"
         lower.contains("vk не отдал поток") || lower.contains("rawurl=empty") ->
             "VK не отдал аудиопоток — проверьте вход или повторите позже"
         lower.contains("не робот") || lower.contains("not a bot") || lower.contains("login_required") ->

@@ -107,6 +107,12 @@
             android:theme="@style/Theme.NihilMusic"
             android:windowSoftInputMode="adjustResize" />
 
+        <activity
+            android:name=".feature.downloader.VkTrackCaptureActivity"
+            android:exported="false"
+            android:theme="@style/Theme.NihilMusic"
+            android:windowSoftInputMode="adjustResize" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

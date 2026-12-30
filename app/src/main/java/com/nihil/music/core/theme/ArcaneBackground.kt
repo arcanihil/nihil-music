@@ -404,21 +404,23 @@ fun ArcaneGlassCard(
     backgroundColor: Color = ArcaneGlassFill,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val borderBrush = if (accentBorder) {
-        Brush.linearGradient(
-            colors = listOf(
-                ArcaneAmethystGlow.copy(alpha = 0.52f),
-                AstralCyan.copy(alpha = 0.22f),
-            ),
-        )
-    } else {
-        Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.10f),
-                ArcaneAmethyst.copy(alpha = 0.18f),
-                Color.Transparent,
-            ),
-        )
+    val borderBrush = remember(accentBorder) {
+        if (accentBorder) {
+            Brush.linearGradient(
+                colors = listOf(
+                    ArcaneAmethystGlow.copy(alpha = 0.52f),
+                    AstralCyan.copy(alpha = 0.22f),
+                ),
+            )
+        } else {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.10f),
+                    ArcaneAmethyst.copy(alpha = 0.18f),
+                    Color.Transparent,
+                ),
+            )
+        }
     }
 
     Surface(
@@ -445,18 +447,24 @@ fun ArcaneSectionTitle(
         modifier = modifier.padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        androidx.compose.foundation.Canvas(modifier = Modifier.size(7.dp)) {
-            val midX = size.width / 2f
-            val midY = size.height / 2f
-            val path = Path().apply {
-                moveTo(midX, 0f)
-                lineTo(size.width, midY)
-                lineTo(midX, size.height)
-                lineTo(0f, midY)
-                close()
-            }
-            drawPath(path, color = accentColor)
-        }
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .drawWithCache {
+                    val midX = size.width / 2f
+                    val midY = size.height / 2f
+                    val path = Path().apply {
+                        moveTo(midX, 0f)
+                        lineTo(size.width, midY)
+                        lineTo(midX, size.height)
+                        lineTo(0f, midY)
+                        close()
+                    }
+                    onDrawBehind {
+                        drawPath(path, color = accentColor)
+                    }
+                },
+        )
         Spacer(Modifier.width(8.dp))
         Text(
             text = title,

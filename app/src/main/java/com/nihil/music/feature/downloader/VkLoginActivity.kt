@@ -28,6 +28,7 @@ import androidx.activity.ComponentActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import com.nihil.music.shared.SongKey
 
 /**
  * Dedicated native Activity for VK WebView login.
@@ -37,6 +38,7 @@ import androidx.core.view.updatePadding
 class VkLoginActivity : ComponentActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var rootLayout: LinearLayout
     private lateinit var statusView: TextView
     private lateinit var saveBtn: Button
     private lateinit var progressBar: ProgressBar
@@ -49,7 +51,7 @@ class VkLoginActivity : ComponentActivity() {
         val dp = resources.displayMetrics.density
         fun Int.dp(): Int = (this * dp).toInt()
 
-        val root = LinearLayout(this).apply {
+        rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#070D0E"))
             layoutParams = ViewGroup.LayoutParams(
@@ -58,6 +60,7 @@ class VkLoginActivity : ComponentActivity() {
             )
         }
 
+        val root = rootLayout
         // Apply system bar + IME insets directly on the root LinearLayout
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
@@ -203,7 +206,7 @@ class VkLoginActivity : ComponentActivity() {
                 domStorageEnabled = true
                 javaScriptCanOpenWindowsAutomatically = true
                 setSupportMultipleWindows(false)
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 // Keep native system viewport & scaling so VK ID code input stays centered and never shifts
                 useWideViewPort = false
                 loadWithOverviewMode = false
@@ -228,9 +231,15 @@ class VkLoginActivity : ComponentActivity() {
                     // Support opening installed VK app for intent:// / vk:// links when user explicitly taps it
                     return runCatching {
                         val intent = if (scheme == "intent") {
-                            Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                            Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).apply {
+                                addCategory(Intent.CATEGORY_BROWSABLE)
+                                component = null
+                                selector = null
+                            }
                         } else {
-                            Intent(Intent.ACTION_VIEW, uri)
+                            Intent(Intent.ACTION_VIEW, uri).apply {
+                                addCategory(Intent.CATEGORY_BROWSABLE)
+                            }
                         }
                         if (intent.resolveActivity(packageManager) != null) {
                             startActivity(intent)
@@ -253,7 +262,7 @@ class VkLoginActivity : ComponentActivity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     CookieManager.getInstance().flush()
                     val cookies = collectAllVkCookies()
-                    if (hasVkAuthCookie(cookies)) {
+                    if (SongKey.hasVkAuthCookie(cookies)) {
                         sessionDetected = true
                         statusView.text = "Вход выполнен — нажми «Сохранить вход»!"
                         statusView.setTextColor(Color.parseColor("#34D399"))
@@ -271,7 +280,7 @@ class VkLoginActivity : ComponentActivity() {
         setContentView(root)
 
         val initial = collectAllVkCookies()
-        if (hasVkAuthCookie(initial)) {
+        if (SongKey.hasVkAuthCookie(initial)) {
             sessionDetected = true
             statusView.text = "Сессия найдена — нажми «Сохранить вход»"
             statusView.setTextColor(Color.parseColor("#34D399"))
@@ -325,7 +334,7 @@ class VkLoginActivity : ComponentActivity() {
             .setMessage("Вставь заголовок Cookie из браузера (Chrome/Kiwi/ПК), где есть remixsid=...")
             .setView(input)
             .setPositiveButton("Сохранить") { _, _ ->
-                val raw = input.text.toString().trim()
+                val raw = SongKey.sanitizeCookieHeader(input.text.toString())
                 if (raw.isNotBlank()) {
                     setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_COOKIES, raw))
                     finish()
@@ -337,7 +346,14 @@ class VkLoginActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (::webView.isInitialized) {
-            webView.destroy()
+            runCatching {
+                webView.stopLoading()
+                webView.webViewClient = WebViewClient()
+                if (::rootLayout.isInitialized) {
+                    rootLayout.removeView(webView)
+                }
+                webView.destroy()
+            }
         }
         super.onDestroy()
     }
@@ -372,15 +388,6 @@ class VkLoginActivity : ComponentActivity() {
                     }
             }
             return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
-        }
-
-        private fun hasVkAuthCookie(cookieHeader: String): Boolean {
-            val markers = listOf("remixsid=", "remixnsid=", "remixdsid=")
-            return markers.any { marker ->
-                cookieHeader.contains(marker) &&
-                    !cookieHeader.contains("${marker}deleted") &&
-                    !cookieHeader.contains("$marker;")
-            }
         }
     }
 }

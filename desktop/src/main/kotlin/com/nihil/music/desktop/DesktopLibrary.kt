@@ -7,6 +7,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.awt.Desktop
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 data class ScanReport(
     val added: Int,
@@ -302,29 +304,40 @@ class DesktopLibrary(
             "-show_format",
             file.absolutePath,
         ).redirectErrorStream(false).start()
-        val output = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
-        proc.waitFor()
-        if (output.isBlank()) return ProbedMeta()
-        val root = probeJson.parseToJsonElement(output).jsonObject
-        val format = root["format"]?.jsonObject ?: return ProbedMeta()
-        val durSec = format["duration"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: 0.0
-        val tags = format["tags"]?.jsonObject
-        fun tag(vararg keys: String): String {
-            if (tags == null) return ""
-            for ((k, v) in tags.entries) {
-                if (keys.any { k.equals(it, ignoreCase = true) }) {
-                    val str = v.jsonPrimitive.content.trim()
-                    if (str.isNotBlank()) return str
-                }
+        try {
+            val errDrain = thread(isDaemon = true) {
+                runCatching { proc.errorStream.bufferedReader(Charsets.UTF_8).use { while (it.readLine() != null) {} } }
             }
-            return ""
+            val output = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
+            if (!proc.waitFor(12, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                return ProbedMeta()
+            }
+            runCatching { errDrain.join(100L) }
+            if (output.isBlank()) return ProbedMeta()
+            val root = probeJson.parseToJsonElement(output).jsonObject
+            val format = root["format"]?.jsonObject ?: return ProbedMeta()
+            val durSec = format["duration"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: 0.0
+            val tags = format["tags"]?.jsonObject
+            fun tag(vararg keys: String): String {
+                if (tags == null) return ""
+                for ((k, v) in tags.entries) {
+                    if (keys.any { k.equals(it, ignoreCase = true) }) {
+                        val str = v.jsonPrimitive.content.trim()
+                        if (str.isNotBlank()) return str
+                    }
+                }
+                return ""
+            }
+            ProbedMeta(
+                title = tag("title"),
+                artist = tag("artist", "album_artist"),
+                album = tag("album"),
+                durationMs = (durSec * 1000.0).toLong().coerceAtLeast(0L),
+            )
+        } finally {
+            runCatching { if (proc.isAlive) proc.destroyForcibly() }
         }
-        ProbedMeta(
-            title = tag("title"),
-            artist = tag("artist", "album_artist"),
-            album = tag("album"),
-            durationMs = (durSec * 1000.0).toLong().coerceAtLeast(0L),
-        )
     }.getOrDefault(ProbedMeta())
 
     private fun extractCoverArt(file: File, durationMs: Long): String? {
@@ -343,7 +356,14 @@ class DesktopLibrary(
                 "-vf", "scale='min(480,iw)':-1",
                 out.absolutePath,
             ).redirectErrorStream(true).start()
-            proc.waitFor()
+            try {
+                proc.inputStream.bufferedReader(Charsets.UTF_8).use { while (it.readLine() != null) {} }
+                if (!proc.waitFor(15, TimeUnit.SECONDS)) {
+                    proc.destroyForcibly()
+                }
+            } finally {
+                runCatching { if (proc.isAlive) proc.destroyForcibly() }
+            }
             if (out.exists() && out.length() > 0L) out.absolutePath else {
                 out.delete()
                 null

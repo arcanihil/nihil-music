@@ -9,14 +9,23 @@ import com.nihil.music.core.database.TrackEntity
 import com.nihil.music.core.settings.AppSettings
 import com.nihil.music.feature.library.LibraryRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -35,11 +44,21 @@ class DownloadManager @Inject constructor(
     private val vkAudioExtractor: VkAudioExtractor,
     private val directHttpEngine: DirectHttpEngine,
     private val audioTagger: AudioTagger,
+    private val okHttpClient: OkHttpClient,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val cancelledIds = ConcurrentHashMap.newKeySet<Long>()
     private val targetPlaylistByJobId = ConcurrentHashMap<Long, Long>()
+    private val capturedVkStreams = ConcurrentHashMap<Long, CapturedVkTrack>()
+    private val fallbackSemaphore = Semaphore(1)
+
+    data class CapturedVkTrack(
+        val streamUrl: String,
+        val title: String? = null,
+        val artist: String? = null,
+        val coverUrl: String? = null,
+    )
 
     val jobs: Flow<List<DownloadJobEntity>> = downloadDao.observeAll()
 
@@ -74,8 +93,12 @@ class DownloadManager @Inject constructor(
             vkAudioExtractor.fetchPlaylist(url)
         } else {
             val cookies = if (vkAudioExtractor.isVkUrl(url)) appSettings.writeVkCookiesNetscapeFile() else null
-            val items = ytDlpEngine.fetchPlaylistEntries(url, cookies)
-            VkPlaylistData(title = "Плейлист", items = items)
+            try {
+                val items = ytDlpEngine.fetchPlaylistEntries(url, cookies)
+                VkPlaylistData(title = "Плейлист", items = items)
+            } finally {
+                runCatching { cookies?.delete() }
+            }
         }
     }
 
@@ -111,6 +134,36 @@ class DownloadManager @Inject constructor(
                 message = "Повтор загрузки...",
             )
             startDownloadService(job.id)
+        }
+    }
+
+    fun retryWithCapturedVkStream(
+        oldJobId: Long,
+        sourceUrl: String,
+        captured: CapturedVkTrack,
+    ) {
+        scope.launch {
+            val prefs = appSettings.preferences.first()
+            val label = when {
+                !captured.artist.isNullOrBlank() && !captured.title.isNullOrBlank() ->
+                    "${captured.artist} — ${captured.title}"
+                !captured.title.isNullOrBlank() -> captured.title
+                else -> sourceUrl
+            }
+            val newJob = DownloadJobEntity(
+                url = sourceUrl,
+                sourceLabel = "VK Музыка",
+                title = label,
+                artist = captured.artist.orEmpty(),
+                coverUrl = captured.coverUrl,
+                format = prefs.audioFormat.extension,
+                status = DownloadJobEntity.STATUS_QUEUED,
+                statusMessage = "В очереди (из VK)...",
+            )
+            val newId = downloadDao.insert(newJob)
+            capturedVkStreams[newId] = captured
+            if (oldJobId > 0L) downloadDao.deleteById(oldJobId)
+            startDownloadService(newId)
         }
     }
 
@@ -172,136 +225,193 @@ class DownloadManager @Inject constructor(
         downloadDao.updateProgress(jobId, DownloadJobEntity.STATUS_RUNNING, 0.02f, "Подготовка...")
         onNotificationUpdate("Загрузка: ${source.label}", "Подготовка...", 2)
 
-        val result = runCatching {
-            val lastDbUpdateMs = java.util.concurrent.atomic.AtomicLong(0L)
-            val onProgress: (Float, String) -> Unit = { progress, line ->
-                if (!isCancelled(jobId)) {
-                    val now = System.currentTimeMillis()
-                    val prev = lastDbUpdateMs.get()
-                    // Throttle DB + notification writes to ~2.5Hz to keep CPU cool and UI silky smooth
-                    if (now - prev >= 400L || progress >= 0.99f) {
-                        lastDbUpdateMs.set(now)
-                        val pct = (progress * 100).toInt().coerceIn(0, 99)
-                        scope.launch {
-                            if (!isCancelled(jobId)) {
-                                downloadDao.updateProgress(jobId, DownloadJobEntity.STATUS_RUNNING, progress, line)
+        val progressChannel = Channel<Pair<Float, String>>(Channel.CONFLATED)
+        var downloadedResult: DownloadedAudioResult? = null
+        var taggedFileToCleanup: File? = null
+
+        try {
+            coroutineScope {
+                val progressWriter = launch {
+                    for ((prog, msg) in progressChannel) {
+                        if (!isCancelled(jobId)) {
+                            downloadDao.updateProgress(jobId, DownloadJobEntity.STATUS_RUNNING, prog, msg)
+                        }
+                    }
+                }
+
+                try {
+                    val lastDbUpdateMs = AtomicLong(0L)
+                    val onProgress: (Float, String) -> Unit = { progress, line ->
+                        if (!isCancelled(jobId)) {
+                            val now = System.currentTimeMillis()
+                            val prev = lastDbUpdateMs.get()
+                            // Throttle DB + notification writes to ~2.5Hz to keep CPU cool and UI silky smooth
+                            if ((now - prev >= 400L || progress >= 0.99f) && lastDbUpdateMs.compareAndSet(prev, now)) {
+                                val pct = (progress * 100).toInt().coerceIn(0, 99)
+                                progressChannel.trySend(progress to line)
+                                onNotificationUpdate("Загрузка: ${job.title.take(36)}", line, pct)
                             }
                         }
-                        onNotificationUpdate("Загрузка: ${job.title.take(36)}", line, pct)
                     }
-                }
-            }
 
-            when {
-                vkAudioExtractor.isVkUrl(job.url) -> {
-                    vkAudioExtractor.download(
-                        url = job.url,
-                        outputDir = outputDir,
-                        format = prefs.audioFormat,
-                        quality = prefs.audioQuality,
-                        embedCoverAndTags = prefs.embedCoverAndTags,
-                        processId = processId,
-                        onProgress = onProgress,
-                    )
-                }
-                directHttpEngine.isLikelyDirectAudioUrl(job.url) -> {
-                    directHttpEngine.download(
-                        url = job.url,
-                        outputDir = outputDir,
-                        onProgress = onProgress,
-                    )
-                }
-                else -> {
-                    val isKnownMediaSite = source.type == TrackEntity.SOURCE_YOUTUBE ||
-                        source.label in setOf("SoundCloud", "TikTok", "Rutube")
-                    val ytRes = runCatching {
-                        ytDlpEngine.downloadAudio(
-                            url = job.url,
-                            outputDir = outputDir,
-                            format = prefs.audioFormat,
-                            quality = prefs.audioQuality,
-                            embedCoverAndTags = prefs.embedCoverAndTags,
-                            processId = processId,
-                            onProgress = onProgress,
-                        )
+                    val capturedVk = capturedVkStreams.remove(jobId)
+                    val downloaded = when {
+                        capturedVk != null -> {
+                            vkAudioExtractor.downloadCapturedStream(
+                                streamUrl = capturedVk.streamUrl,
+                                preferredTitle = capturedVk.title,
+                                preferredArtist = capturedVk.artist,
+                                coverUrl = capturedVk.coverUrl,
+                                outputDir = outputDir,
+                                format = prefs.audioFormat,
+                                quality = prefs.audioQuality,
+                                embedCoverAndTags = prefs.embedCoverAndTags,
+                                processId = processId,
+                                onProgress = onProgress,
+                            )
+                        }
+                        vkAudioExtractor.isVkUrl(job.url) -> {
+                            vkAudioExtractor.download(
+                                url = job.url,
+                                outputDir = outputDir,
+                                format = prefs.audioFormat,
+                                quality = prefs.audioQuality,
+                                embedCoverAndTags = prefs.embedCoverAndTags,
+                                processId = processId,
+                                onProgress = onProgress,
+                            )
+                        }
+                        directHttpEngine.isLikelyDirectAudioUrl(job.url) -> {
+                            directHttpEngine.download(
+                                url = job.url,
+                                outputDir = outputDir,
+                                onProgress = onProgress,
+                            )
+                        }
+                        else -> {
+                            val isKnownMediaSite = source.type == TrackEntity.SOURCE_YOUTUBE ||
+                                source.label in setOf("SoundCloud", "TikTok", "Rutube")
+                            val ytRes = runCatching {
+                                ytDlpEngine.downloadAudio(
+                                    url = job.url,
+                                    outputDir = outputDir,
+                                    format = prefs.audioFormat,
+                                    quality = prefs.audioQuality,
+                                    embedCoverAndTags = prefs.embedCoverAndTags,
+                                    processId = processId,
+                                    onProgress = onProgress,
+                                )
+                            }
+                            if (ytRes.isSuccess) {
+                                ytRes.getOrThrow()
+                            } else {
+                                val ex = ytRes.exceptionOrNull()!!
+                                if (ex is CancellationException) throw ex
+                                if (isKnownMediaSite) {
+                                    throw ex
+                                } else {
+                                    directHttpEngine.download(
+                                        url = job.url,
+                                        outputDir = outputDir,
+                                        onProgress = onProgress,
+                                    )
+                                }
+                            }
+                        }
                     }
-                    if (ytRes.isSuccess) {
-                        ytRes.getOrThrow()
-                    } else if (isKnownMediaSite) {
-                        // Preserve real yt-dlp error message (timeout, bot check, geo block, etc.)
-                        throw ytRes.exceptionOrNull()!!
+                    downloadedResult = downloaded
+
+                    // Drain and close progressChannel BEFORE terminal DB writes (zero status race!)
+                    progressChannel.close()
+                    progressWriter.join()
+
+                    val taggedFile = if (prefs.embedCoverAndTags) {
+                        onProgressOrSilent(jobId, 0.96f, "Запись имени и тегов...")
+                        val tempCover = downloaded.coverUrl?.takeIf { it.startsWith("http") }?.let { url ->
+                            downloadCoverToTemp(jobId, url)
+                        }
+                        try {
+                            audioTagger.retagAndRename(
+                                srcFile = downloaded.file,
+                                title = downloaded.title,
+                                artist = downloaded.artist,
+                                coverFile = tempCover,
+                                outputDir = outputDir,
+                            )
+                        } finally {
+                            tempCover?.delete()
+                        }
                     } else {
-                        // Fallback to direct HTML/audio extraction for arbitrary websites
-                        directHttpEngine.download(
-                            url = job.url,
+                        audioTagger.retagAndRename(
+                            srcFile = downloaded.file,
+                            title = downloaded.title,
+                            artist = downloaded.artist,
+                            coverFile = null,
                             outputDir = outputDir,
-                            onProgress = onProgress,
                         )
                     }
-                }
-            }
-        }
+                    taggedFileToCleanup = taggedFile
 
-        result.onSuccess { downloaded ->
-            val taggedFile = if (prefs.embedCoverAndTags) {
-                onProgressOrSilent(jobId, 0.96f, "Запись имени и тегов...")
-                val tempCover = downloaded.coverUrl?.takeIf { it.startsWith("http") }?.let { url ->
-                    runCatching {
-                        val conn = java.net.URL(url).openConnection()
-                        conn.connectTimeout = 8000
-                        conn.readTimeout = 8000
-                        val tmp = java.io.File(context.cacheDir, "cov_${jobId}_${System.nanoTime()}.jpg")
-                        conn.getInputStream().use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
-                        tmp.takeIf { it.exists() && it.length() > 0L }
-                    }.getOrNull()
-                }
-                try {
-                    audioTagger.retagAndRename(
-                        srcFile = downloaded.file,
-                        title = downloaded.title,
-                        artist = downloaded.artist,
-                        coverFile = tempCover,
-                        outputDir = outputDir,
+                    val track = libraryRepository.importDownloadedFile(
+                        file = taggedFile,
+                        fallbackTitle = downloaded.title,
+                        fallbackArtist = downloaded.artist,
+                        coverUri = downloaded.coverUrl,
+                        sourceUrl = job.url,
+                        sourceType = source.type,
                     )
+                    targetPlaylistByJobId.remove(jobId)?.let { playlistId ->
+                        libraryRepository.addTrackToPlaylist(playlistId, track.id)
+                    }
+                    taggedFileToCleanup = null
+                    downloadedResult = null
+                    downloadDao.markCompleted(
+                        id = jobId,
+                        outputPath = taggedFile.absolutePath,
+                        title = track.title,
+                        artist = track.artist,
+                        coverUrl = track.coverUri ?: downloaded.coverUrl,
+                    )
+                    onNotificationUpdate("Готово: ${track.title}", "Добавлено в медиатеку", 100)
                 } finally {
-                    tempCover?.delete()
+                    progressChannel.close()
+                    progressWriter.join()
                 }
-            } else {
-                audioTagger.retagAndRename(
-                    srcFile = downloaded.file,
-                    title = downloaded.title,
-                    artist = downloaded.artist,
-                    coverFile = null,
-                    outputDir = outputDir,
+            }
+        } catch (err: Throwable) {
+            runCatching { taggedFileToCleanup?.delete() }
+            runCatching { downloadedResult?.file?.delete() }
+            if (err is CancellationException || isCancelled(jobId)) {
+                downloadDao.markFailed(
+                    id = jobId,
+                    status = DownloadJobEntity.STATUS_CANCELLED,
+                    error = "Отменено пользователем",
+                    message = "Отменено",
                 )
+            } else {
+                val current = downloadDao.getById(jobId)
+                if (current?.status != DownloadJobEntity.STATUS_CANCELLED) {
+                    val message = err.localizedMessage?.take(220) ?: "Неизвестная ошибка загрузки"
+                    downloadDao.markFailed(id = jobId, error = message)
+                }
             }
-            val track = libraryRepository.importDownloadedFile(
-                file = taggedFile,
-                fallbackTitle = downloaded.title,
-                fallbackArtist = downloaded.artist,
-                coverUri = downloaded.coverUrl,
-                sourceUrl = job.url,
-                sourceType = source.type,
-            )
-            targetPlaylistByJobId.remove(jobId)?.let { playlistId ->
-                libraryRepository.addTrackToPlaylist(playlistId, track.id)
-            }
-            downloadDao.markCompleted(
-                id = jobId,
-                outputPath = taggedFile.absolutePath,
-                title = track.title,
-                artist = track.artist,
-                coverUrl = track.coverUri ?: downloaded.coverUrl,
-            )
-            onNotificationUpdate("Готово: ${track.title}", "Добавлено в медиатеку", 100)
-        }.onFailure { err ->
-            val current = downloadDao.getById(jobId)
-            if (current?.status != DownloadJobEntity.STATUS_CANCELLED) {
-                val message = err.localizedMessage?.take(220) ?: "Неизвестная ошибка загрузки"
-                downloadDao.markFailed(id = jobId, error = message)
-            }
+        } finally {
+            cancelledIds.remove(jobId)
+            targetPlaylistByJobId.remove(jobId)
         }
     }
+
+    private fun downloadCoverToTemp(jobId: Long, url: String): File? = runCatching {
+        val req = Request.Builder().url(url).build()
+        okHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val bytes = resp.body.bytes()
+            if (bytes.isEmpty()) return@use null
+            val tmp = File(context.cacheDir, "cov_${jobId}_${System.nanoTime()}.jpg")
+            tmp.writeBytes(bytes)
+            tmp.takeIf { it.exists() && it.length() > 0L }
+        }
+    }.getOrNull()
 
     private suspend fun onProgressOrSilent(jobId: Long, progress: Float, message: String) {
         if (!isCancelled(jobId)) {
@@ -318,9 +428,12 @@ class DownloadManager @Inject constructor(
             ContextCompat.startForegroundService(context, intent)
         }.onFailure {
             // Fallback in case background start restriction triggers
-            scope.launch {
-                executeJob(jobId) { _, _, _ -> }
+            val job = scope.launch {
+                fallbackSemaphore.withPermit {
+                    executeJob(jobId) { _, _, _ -> }
+                }
             }
+            registerActiveJob(jobId, job)
         }
     }
 

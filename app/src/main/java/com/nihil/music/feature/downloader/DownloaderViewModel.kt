@@ -152,6 +152,42 @@ class DownloaderViewModel @Inject constructor(
     }
 
     fun retry(job: DownloadJobEntity) = downloadManager.retry(job)
+    fun retryWithCapturedVkStream(
+        oldJobId: Long,
+        sourceUrl: String,
+        streamUrl: String,
+        title: String?,
+        artist: String?,
+        coverUrl: String?,
+    ) {
+        downloadManager.retryWithCapturedVkStream(
+            oldJobId = oldJobId,
+            sourceUrl = sourceUrl,
+            captured = DownloadManager.CapturedVkTrack(
+                streamUrl = streamUrl,
+                title = title,
+                artist = artist,
+                coverUrl = coverUrl,
+            ),
+        )
+        _feedback.value = "Поток VK перехвачен — загружаю трек"
+    }
+
+    fun retryWithReloadTrackUrl(
+        oldJobId: Long,
+        trackUrlWithHashes: String,
+        title: String?,
+        artist: String?,
+    ) {
+        val label = when {
+            !artist.isNullOrBlank() && !title.isNullOrBlank() -> "$artist — $title"
+            !title.isNullOrBlank() -> title
+            else -> null
+        }
+        downloadManager.enqueue(url = trackUrlWithHashes, customTitle = label)
+        if (oldJobId > 0L) downloadManager.deleteJob(oldJobId)
+        _feedback.value = "Ключи трека получены из VK — загружаю трек"
+    }
     fun retryAllFailed() {
         uiState.value.jobs
             .filter { it.status == DownloadJobEntity.STATUS_FAILED }

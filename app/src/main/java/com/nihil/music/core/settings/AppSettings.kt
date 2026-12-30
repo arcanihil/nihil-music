@@ -16,10 +16,13 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.android.AndroidKeysetManager
+import com.nihil.music.shared.SongKey
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -50,6 +53,12 @@ data class EqPersistedSettings(
     val bassBoostStrength: Int = 0,
 )
 
+data class LastPlaybackSnapshot(
+    val trackId: Long = -1L,
+    val positionMs: Long = 0L,
+    val queueIds: List<Long> = emptyList(),
+)
+
 data class UserPreferences(
     val audioFormat: AudioOutputFormat = AudioOutputFormat.M4A,
     val audioQuality: AudioQuality = AudioQuality.BEST,
@@ -57,9 +66,6 @@ data class UserPreferences(
     val ytDlpVersion: String = "Не проверено",
     val vkConnected: Boolean = false,
     val vkUserName: String = "",
-    val lastPlayedTrackId: Long = -1L,
-    val lastPlayedPositionMs: Long = 0L,
-    val lastQueueIds: List<Long> = emptyList(),
     val playbackSpeed: Float = 1.0f,
     val showStarsBackground: Boolean = true,
     val appTheme: AppTheme = AppTheme.NIHIL,
@@ -112,10 +118,6 @@ class AppSettings @Inject constructor(
         val theme = prefs[Keys.APP_THEME]?.let { raw ->
             AppTheme.entries.firstOrNull { it.name == raw }
         } ?: AppTheme.NIHIL
-        val queueIds = prefs[Keys.LAST_QUEUE_IDS]
-            ?.split(",")
-            ?.mapNotNull { it.trim().toLongOrNull() }
-            ?: emptyList()
         UserPreferences(
             audioFormat = fmt,
             audioQuality = qual,
@@ -123,12 +125,22 @@ class AppSettings @Inject constructor(
             ytDlpVersion = prefs[Keys.YTDLP_VERSION] ?: "Встроенный",
             vkConnected = prefs[Keys.VK_CONNECTED] ?: false,
             vkUserName = prefs[Keys.VK_USER_NAME] ?: "",
-            lastPlayedTrackId = prefs[Keys.LAST_TRACK_ID] ?: -1L,
-            lastPlayedPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
-            lastQueueIds = queueIds,
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
             showStarsBackground = prefs[Keys.SHOW_STARS] ?: true,
             appTheme = theme,
+        )
+    }
+
+    suspend fun getLastPlayback(): LastPlaybackSnapshot {
+        val prefs = context.nihilDataStore.data.first()
+        val queueIds = prefs[Keys.LAST_QUEUE_IDS]
+            ?.split(",")
+            ?.mapNotNull { it.trim().toLongOrNull() }
+            ?: emptyList()
+        return LastPlaybackSnapshot(
+            trackId = prefs[Keys.LAST_TRACK_ID] ?: -1L,
+            positionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
+            queueIds = queueIds,
         )
     }
 
@@ -200,36 +212,58 @@ class AppSettings @Inject constructor(
     }
 
     suspend fun saveVkCookies(cookieHeader: String, userLabel: String = "") {
-        val hasAuth = listOf("remixsid=", "remixnsid=", "remixdsid=").any { m ->
-            cookieHeader.contains(m) && !cookieHeader.contains("${m}deleted") && !cookieHeader.contains("$m;")
-        }
+        val sanitized = SongKey.sanitizeCookieHeader(cookieHeader)
+        val hasAuth = SongKey.hasVkAuthCookie(sanitized)
         val effectiveLabel = userLabel.ifBlank {
             if (hasAuth) "Активная сессия ✓" else "Внимание: нет remixsid — войдите снова"
         }
-        val cipher = aead?.let {
-            runCatching {
-                Base64.encodeToString(
-                    it.encrypt(cookieHeader.toByteArray(Charsets.UTF_8), VK_AD),
-                    Base64.NO_WRAP,
-                )
-            }.getOrNull()
-        } ?: Base64.encodeToString(cookieHeader.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val cipher = withContext(Dispatchers.IO) {
+            aead?.let {
+                runCatching {
+                    "enc:v1:" + Base64.encodeToString(
+                        it.encrypt(sanitized.toByteArray(Charsets.UTF_8), VK_AD),
+                        Base64.NO_WRAP,
+                    )
+                }.getOrNull()
+            } ?: ("plain:v1:" + Base64.encodeToString(sanitized.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
+        }
 
         context.nihilDataStore.edit {
             it[Keys.VK_COOKIES_ENC] = cipher
-            it[Keys.VK_CONNECTED] = hasAuth || cookieHeader.isNotBlank()
-            it[Keys.VK_USER_NAME] = if (cookieHeader.isNotBlank()) effectiveLabel else ""
+            it[Keys.VK_CONNECTED] = hasAuth || sanitized.isNotBlank()
+            it[Keys.VK_USER_NAME] = if (sanitized.isNotBlank()) effectiveLabel else ""
         }
     }
 
     suspend fun getVkCookies(): String? {
         val encoded = context.nihilDataStore.data.first()[Keys.VK_COOKIES_ENC] ?: return null
         if (encoded.isBlank()) return null
-        val bytes = runCatching { Base64.decode(encoded, Base64.NO_WRAP) }.getOrNull() ?: return null
-        return runCatching {
-            val decrypted = aead?.decrypt(bytes, VK_AD) ?: bytes
-            String(decrypted, Charsets.UTF_8)
-        }.getOrNull()
+        return withContext(Dispatchers.IO) {
+            when {
+                encoded.startsWith("enc:v1:") -> {
+                    val bytes = runCatching { Base64.decode(encoded.removePrefix("enc:v1:"), Base64.NO_WRAP) }.getOrNull()
+                        ?: return@withContext null
+                    runCatching {
+                        val decrypted = aead?.decrypt(bytes, VK_AD) ?: return@withContext null
+                        String(decrypted, Charsets.UTF_8)
+                    }.getOrNull()
+                }
+                encoded.startsWith("plain:v1:") -> {
+                    val bytes = runCatching { Base64.decode(encoded.removePrefix("plain:v1:"), Base64.NO_WRAP) }.getOrNull()
+                        ?: return@withContext null
+                    String(bytes, Charsets.UTF_8)
+                }
+                else -> {
+                    // Legacy format written prior to prefix tagging
+                    val bytes = runCatching { Base64.decode(encoded, Base64.NO_WRAP) }.getOrNull()
+                        ?: return@withContext null
+                    runCatching {
+                        val decrypted = aead?.decrypt(bytes, VK_AD) ?: bytes
+                        String(decrypted, Charsets.UTF_8)
+                    }.getOrNull()
+                }
+            }
+        }
     }
 
     suspend fun clearVkSession() {
@@ -241,11 +275,12 @@ class AppSettings @Inject constructor(
     }
 
     /**
-     * Generates a temporary Netscape-format cookies file for yt-dlp when VK session is active.
+     * Generates a unique temporary Netscape-format cookies file for yt-dlp when VK session is active.
+     * Caller is responsible for deleting the returned file in a finally block.
      */
-    suspend fun writeVkCookiesNetscapeFile(): File? {
-        val cookieHeader = getVkCookies()?.takeIf { it.isNotBlank() } ?: return null
-        val file = File(context.cacheDir, "vk_cookies.txt")
+    suspend fun writeVkCookiesNetscapeFile(): File? = withContext(Dispatchers.IO) {
+        val cookieHeader = getVkCookies()?.takeIf { it.isNotBlank() } ?: return@withContext null
+        val file = File.createTempFile("vk_cookies_", ".txt", context.cacheDir)
         val sb = StringBuilder("# Netscape HTTP Cookie File\n")
         cookieHeader.split(";").map { it.trim() }.filter { it.contains("=") }.forEach { pair ->
             val idx = pair.indexOf('=')
@@ -258,7 +293,7 @@ class AppSettings @Inject constructor(
             }
         }
         file.writeText(sb.toString())
-        return file
+        file
     }
 
     companion object {

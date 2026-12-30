@@ -3,8 +3,7 @@ package com.nihil.music.feature.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
+import androidx.compose.runtime.Immutable
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -22,20 +21,26 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
+@Immutable
+data class PlaybackProgress(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+)
+
+@Immutable
 data class PlayerUiState(
     val currentTrack: TrackEntity? = null,
     val queue: List<TrackEntity> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
     val repeatMode: Int = Player.REPEAT_MODE_ALL,
     val shuffleEnabled: Boolean = false,
     val playbackSpeed: Float = 1.0f,
@@ -62,7 +67,11 @@ class PlayerController @Inject constructor(
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
-    private val trackCache = mutableMapOf<Long, TrackEntity>()
+    private val _progress = MutableStateFlow(PlaybackProgress())
+    val progress: StateFlow<PlaybackProgress> = _progress.asStateFlow()
+
+    private val trackCache = ConcurrentHashMap<Long, TrackEntity>()
+    private val playRequestSeq = AtomicLong(0L)
 
     init {
         connectToService()
@@ -77,7 +86,7 @@ class PlayerController @Inject constructor(
                     controller = mc
                     attachListener(mc)
                     syncFromController(mc)
-                    startProgressTicker()
+                    updateProgressTicker(mc.isPlaying)
                     restoreLastPlaybackIfIdle(mc)
                 }
             },
@@ -89,6 +98,10 @@ class PlayerController @Inject constructor(
         mc.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 syncFromController(mc)
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                updateProgressTicker(isPlaying)
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
@@ -108,33 +121,40 @@ class PlayerController @Inject constructor(
         val currentId = mc.currentMediaItem?.mediaId?.toLongOrNull() ?: return
         val currentIndex = mc.currentMediaItemIndex
         val currentTrack = trackCache[currentId] ?: _state.value.queue.firstOrNull { it.id == currentId }
-        val isFileMissing = error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
-            isUriMissing(currentTrack)
-        if (!isFileMissing) return
+        scope.launch {
+            val isFileMissing = error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
+                withContext(Dispatchers.IO) { isUriMissing(currentTrack) }
+            if (!isFileMissing) return@launch
 
-        // Remove dead entry from DB & active queue, then continue to next track cleanly
-        trackCache.remove(currentId)
-        scope.launch(Dispatchers.IO) {
-            runCatching { trackDao.deleteById(currentId) }
-        }
-        val hasAnotherItem = mc.mediaItemCount > 1
-        if (currentIndex in 0 until mc.mediaItemCount) {
-            mc.removeMediaItem(currentIndex)
-        }
-        _state.update { prev ->
-            val newQueue = prev.queue.filterNot { it.id == currentId }
-            prev.copy(
-                queue = newQueue,
-                currentTrack = if (hasAnotherItem) newQueue.getOrNull(currentIndex.coerceAtMost(newQueue.lastIndex)) else null,
-                isPlaying = hasAnotherItem && prev.isPlaying,
-                positionMs = 0L,
-            )
-        }
-        if (hasAnotherItem) {
-            mc.prepare()
-            mc.play()
-        } else {
-            mc.stop()
+            // Remove dead entry from DB & active queue, then continue to next track cleanly
+            trackCache.remove(currentId)
+            launch(Dispatchers.IO) {
+                runCatching { trackDao.deleteById(currentId) }
+            }
+            val hasAnotherItem = mc.mediaItemCount > 1
+            if (currentIndex in 0 until mc.mediaItemCount &&
+                mc.getMediaItemAt(currentIndex).mediaId == currentId.toString()
+            ) {
+                mc.removeMediaItem(currentIndex)
+            }
+            _state.update { prev ->
+                val newQueue = prev.queue.filterNot { it.id == currentId }
+                val nextIdx = if (hasAnotherItem) currentIndex.coerceAtMost(newQueue.lastIndex) else -1
+                val nextTrack = if (hasAnotherItem) newQueue.getOrNull(nextIdx) else null
+                _progress.value = PlaybackProgress(0L, nextTrack?.durationMs ?: 0L)
+                prev.copy(
+                    queue = newQueue,
+                    currentTrack = nextTrack,
+                    currentIndex = nextIdx,
+                    isPlaying = hasAnotherItem && prev.isPlaying,
+                )
+            }
+            if (hasAnotherItem) {
+                mc.prepare()
+                mc.play()
+            } else {
+                mc.stop()
+            }
         }
     }
 
@@ -185,36 +205,42 @@ class PlayerController @Inject constructor(
             mc.repeatMode
         }
 
-        _state.update { prev ->
-            val currentTrack = currentId?.let { id ->
-                trackCache[id] ?: prev.queue.firstOrNull { it.id == id }
-            } ?: prev.currentTrack
+        val resolvedTrack = currentId?.let { id ->
+            trackCache[id] ?: _state.value.queue.firstOrNull { it.id == id }
+        } ?: _state.value.currentTrack
+        val effectiveDuration = if (duration > 0L) duration else (resolvedTrack?.durationMs ?: 0L)
+        _progress.value = PlaybackProgress(positionMs = pos, durationMs = effectiveDuration)
 
+        _state.update { prev ->
             prev.copy(
-                currentTrack = currentTrack,
+                currentTrack = resolvedTrack,
                 currentIndex = index,
                 isPlaying = mc.isPlaying,
-                positionMs = pos,
-                durationMs = if (duration > 0L) duration else (currentTrack?.durationMs ?: 0L),
                 repeatMode = effectiveRepeat,
                 shuffleEnabled = mc.shuffleModeEnabled,
                 playbackSpeed = mc.playbackParameters.speed,
             )
         }
 
-        if (currentId != null && currentId !in trackCache) {
+        if (currentId != null && !trackCache.containsKey(currentId)) {
             scope.launch(Dispatchers.IO) {
                 val dbTrack = trackDao.getById(currentId)
                 if (dbTrack != null) {
                     trackCache[currentId] = dbTrack
-                    _state.update { it.copy(currentTrack = dbTrack) }
+                    _state.update { cur ->
+                        if (cur.currentTrack?.id == currentId || cur.currentTrack == null) {
+                            cur.copy(currentTrack = dbTrack)
+                        } else {
+                            cur
+                        }
+                    }
                 }
             }
         }
 
         if (!mc.isPlaying && currentId != null && pos > 0L && pendingSeekTargetMs == null) {
             scope.launch(Dispatchers.IO) {
-                appSettings.saveLastPlayback(currentId, pos)
+                runCatching { appSettings.saveLastPlayback(currentId, pos) }
             }
         }
     }
@@ -222,12 +248,12 @@ class PlayerController @Inject constructor(
     private fun restoreLastPlaybackIfIdle(mc: MediaController) {
         if (mc.mediaItemCount > 0 || mc.isPlaying) return
         scope.launch(Dispatchers.IO) {
-            val prefs = runCatching { appSettings.preferences.first() }.getOrNull() ?: return@launch
-            val savedTrackId = prefs.lastPlayedTrackId
+            val snap = runCatching { appSettings.getLastPlayback() }.getOrNull() ?: return@launch
+            val savedTrackId = snap.trackId
             if (savedTrackId <= 0L) return@launch
 
             val allById = trackDao.getAll().associateBy { it.id }
-            val restoredQueue = prefs.lastQueueIds
+            val restoredQueue = snap.queueIds
                 .mapNotNull { allById[it] }
                 .filter { !isUriMissing(it) }
                 .ifEmpty {
@@ -238,19 +264,18 @@ class PlayerController @Inject constructor(
             val startIndex = restoredQueue.indexOfFirst { it.id == savedTrackId }.coerceAtLeast(0)
             val targetTrack = restoredQueue[startIndex]
             val maxSafePos = if (targetTrack.durationMs > 2_000L) targetTrack.durationMs - 1_500L else Long.MAX_VALUE
-            val savedPos = prefs.lastPlayedPositionMs.coerceIn(0L, maxSafePos)
-            val mediaItems = restoredQueue.map { it.toMediaItem() }
+            val savedPos = snap.positionMs.coerceIn(0L, maxSafePos)
+            val mediaItems = restoredQueue.map { MediaArtworkHelper.buildTrackMediaItem(context, it) }
 
             withContext(Dispatchers.Main.immediate) {
                 if (mc.mediaItemCount > 0 || mc.isPlaying) return@withContext
                 restoredQueue.forEach { trackCache[it.id] = it }
+                _progress.value = PlaybackProgress(positionMs = savedPos, durationMs = targetTrack.durationMs)
                 _state.update {
                     it.copy(
                         currentTrack = targetTrack,
                         queue = restoredQueue,
                         currentIndex = startIndex,
-                        positionMs = savedPos,
-                        durationMs = targetTrack.durationMs,
                         isPlaying = false,
                     )
                 }
@@ -267,15 +292,20 @@ class PlayerController @Inject constructor(
         }
     }
 
-    private fun startProgressTicker() {
-        progressJob?.cancel()
+    private fun updateProgressTicker(isPlaying: Boolean) {
+        if (!isPlaying) {
+            progressJob?.cancel()
+            progressJob = null
+            return
+        }
+        if (progressJob?.isActive == true) return
         progressJob = scope.launch {
             while (true) {
                 val mc = controller
                 if (mc != null && mc.isPlaying) {
                     val pos = resolveDisplayedPosition(mc.currentPosition.coerceAtLeast(0L))
-                    val dur = mc.duration.takeIf { it > 0L } ?: _state.value.durationMs
-                    _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                    val dur = mc.duration.takeIf { it > 0L } ?: _progress.value.durationMs
+                    _progress.value = PlaybackProgress(positionMs = pos, durationMs = dur)
 
                     val now = System.currentTimeMillis()
                     if (now - lastSaveTickMs >= 5_000L) {
@@ -283,7 +313,7 @@ class PlayerController @Inject constructor(
                         val id = mc.currentMediaItem?.mediaId?.toLongOrNull() ?: -1L
                         if (id > 0L) {
                             launch(Dispatchers.IO) {
-                                appSettings.saveLastPlayback(id, pos)
+                                runCatching { appSettings.saveLastPlayback(id, pos) }
                             }
                         }
                     }
@@ -295,26 +325,31 @@ class PlayerController @Inject constructor(
 
     fun playTrack(track: TrackEntity, queue: List<TrackEntity> = listOf(track), startPositionMs: Long = 0L) {
         pendingSeekTargetMs = null
+        val reqId = playRequestSeq.incrementAndGet()
         val effectiveQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
         effectiveQueue.forEach { trackCache[it.id] = it }
         val startIndex = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
 
+        _progress.value = PlaybackProgress(positionMs = startPositionMs, durationMs = track.durationMs)
         _state.update {
             it.copy(
                 currentTrack = track,
                 queue = effectiveQueue,
                 currentIndex = startIndex,
-                positionMs = startPositionMs,
-                durationMs = track.durationMs,
             )
         }
 
         val mc = controller ?: return
-        val items = effectiveQueue.map { it.toMediaItem() }
-        mc.setMediaItems(items, startIndex, startPositionMs)
-        mc.prepare()
-        mc.play()
-        persistQueueSnapshot(track.id, startPositionMs, effectiveQueue)
+        scope.launch {
+            val items = withContext(Dispatchers.IO) {
+                effectiveQueue.map { MediaArtworkHelper.buildTrackMediaItem(context, it) }
+            }
+            if (playRequestSeq.get() != reqId) return@launch
+            mc.setMediaItems(items, startIndex, startPositionMs)
+            mc.prepare()
+            mc.play()
+            persistQueueSnapshot(track.id, startPositionMs, effectiveQueue)
+        }
     }
 
     fun addToQueue(track: TrackEntity) {
@@ -324,10 +359,15 @@ class PlayerController @Inject constructor(
             playTrack(track)
             return
         }
-        mc.addMediaItem(track.toMediaItem())
         val updated = _state.value.queue + track
         _state.update { it.copy(queue = updated) }
-        _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _state.value.positionMs, updated) }
+        scope.launch {
+            val item = withContext(Dispatchers.IO) {
+                MediaArtworkHelper.buildTrackMediaItem(context, track)
+            }
+            mc.addMediaItem(item)
+            _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _progress.value.positionMs, updated) }
+        }
     }
 
     fun playNext(track: TrackEntity) {
@@ -338,12 +378,18 @@ class PlayerController @Inject constructor(
             return
         }
         val insertIndex = (mc.currentMediaItemIndex + 1).coerceAtMost(mc.mediaItemCount)
-        mc.addMediaItem(insertIndex, track.toMediaItem())
         val updatedQueue = _state.value.queue.toMutableList().apply {
             add(insertIndex.coerceAtMost(size), track)
         }
         _state.update { it.copy(queue = updatedQueue) }
-        _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _state.value.positionMs, updatedQueue) }
+        scope.launch {
+            val item = withContext(Dispatchers.IO) {
+                MediaArtworkHelper.buildTrackMediaItem(context, track)
+            }
+            val safeIdx = (mc.currentMediaItemIndex + 1).coerceAtMost(mc.mediaItemCount)
+            mc.addMediaItem(safeIdx, item)
+            _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _progress.value.positionMs, updatedQueue) }
+        }
     }
 
     fun removeFromQueue(index: Int) {
@@ -353,7 +399,7 @@ class PlayerController @Inject constructor(
         mc.removeMediaItem(index)
         val updated = currentQueue.toMutableList().apply { removeAt(index) }
         _state.update { it.copy(queue = updated, currentIndex = mc.currentMediaItemIndex) }
-        _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _state.value.positionMs, updated) }
+        _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _progress.value.positionMs, updated) }
     }
 
     fun removeTrackById(trackId: Long) {
@@ -378,18 +424,19 @@ class PlayerController @Inject constructor(
                     val activeId = mc?.currentMediaItem?.mediaId?.toLongOrNull()
                     newQueue.firstOrNull { it.id == activeId } ?: newQueue.getOrNull(nextIndex)
                 } else prev.currentTrack
+                if (wasCurrent) {
+                    _progress.value = PlaybackProgress(0L, nextTrack?.durationMs ?: 0L)
+                }
                 prev.copy(
                     queue = newQueue,
                     currentTrack = nextTrack,
                     currentIndex = nextIndex,
                     isPlaying = newQueue.isNotEmpty() && (mc?.isPlaying ?: false),
-                    positionMs = if (wasCurrent) 0L else prev.positionMs,
-                    durationMs = if (wasCurrent) (nextTrack?.durationMs ?: 0L) else prev.durationMs,
                 )
             }
             val current = _state.value.currentTrack
             if (current != null) {
-                persistQueueSnapshot(current.id, _state.value.positionMs, _state.value.queue)
+                persistQueueSnapshot(current.id, _progress.value.positionMs, _state.value.queue)
             }
         }
     }
@@ -404,7 +451,7 @@ class PlayerController @Inject constructor(
             add(toIndex, item)
         }
         _state.update { it.copy(queue = updated, currentIndex = mc.currentMediaItemIndex) }
-        _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _state.value.positionMs, updated) }
+        _state.value.currentTrack?.let { persistQueueSnapshot(it.id, _progress.value.positionMs, updated) }
     }
 
     fun togglePlayPause() {
@@ -414,7 +461,7 @@ class PlayerController @Inject constructor(
         } else {
             if (mc.mediaItemCount == 0) {
                 val track = _state.value.currentTrack ?: return
-                playTrack(track, _state.value.queue.ifEmpty { listOf(track) }, _state.value.positionMs)
+                playTrack(track, _state.value.queue.ifEmpty { listOf(track) }, _progress.value.positionMs)
             } else {
                 if (mc.playbackState == Player.STATE_ENDED) {
                     mc.seekTo(0L)
@@ -426,16 +473,17 @@ class PlayerController @Inject constructor(
 
     fun seekTo(positionMs: Long) {
         val mc = controller ?: return
-        val maxDur = _state.value.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+        val maxDur = _progress.value.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
         val safe = positionMs.coerceIn(0L, maxDur)
         pendingSeekTargetMs = safe
         pendingSeekUntilMs = System.currentTimeMillis() + 750L
         mc.seekTo(safe)
-        _state.update { it.copy(positionMs = safe) }
+        _progress.update { it.copy(positionMs = safe) }
     }
 
     fun seekBy(deltaMs: Long) {
-        val target = (_state.value.positionMs + deltaMs).coerceIn(0L, _state.value.durationMs.coerceAtLeast(0L))
+        val prog = _progress.value
+        val target = (prog.positionMs + deltaMs).coerceIn(0L, prog.durationMs.coerceAtLeast(0L))
         seekTo(target)
     }
 
@@ -527,8 +575,8 @@ class PlayerController @Inject constructor(
         // and ALWAYS access MediaController on the Main thread to prevent wrong-thread crashes.
         if (!metadataChanged) return
         scope.launch(Dispatchers.IO) {
-            val item = track.toMediaItem()
-            kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+            val item = MediaArtworkHelper.buildTrackMediaItem(context, track)
+            withContext(Dispatchers.Main.immediate) {
                 val mc = controller ?: return@withContext
                 val idx = (0 until mc.mediaItemCount).firstOrNull {
                     mc.getMediaItemAt(it).mediaId == track.id.toString()
@@ -538,41 +586,5 @@ class PlayerController @Inject constructor(
                 }
             }
         }
-    }
-
-    private fun TrackEntity.toMediaItem(): MediaItem {
-        val artworkBytes = readLocalArtworkBytes(coverUri)
-        val metadata = MediaMetadata.Builder()
-            .setTitle(title)
-            .setArtist(artist.ifBlank { "Неизвестный исполнитель" })
-            .setAlbumTitle(album.ifBlank { "Nihil Music" })
-            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-            .setIsBrowsable(false)
-            .setIsPlayable(true)
-            .apply {
-                if (artworkBytes != null) {
-                    setArtworkData(artworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                } else {
-                    coverUri?.takeIf { it.isNotBlank() }?.let {
-                        setArtworkUri(Uri.parse(it))
-                    }
-                }
-            }
-            .build()
-
-        return MediaItem.Builder()
-            .setMediaId(id.toString())
-            .setUri(Uri.parse(uri))
-            .setMediaMetadata(metadata)
-            .build()
-    }
-
-    private fun readLocalArtworkBytes(coverUri: String?): ByteArray? {
-        if (coverUri.isNullOrBlank() || !coverUri.startsWith("file://")) return null
-        return runCatching {
-            val path = Uri.parse(coverUri).path ?: return null
-            val f = java.io.File(path)
-            if (f.exists() && f.length() in 1L..1_500_000L) f.readBytes() else null
-        }.getOrNull()
     }
 }

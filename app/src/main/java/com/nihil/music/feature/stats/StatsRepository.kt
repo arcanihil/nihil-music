@@ -1,14 +1,18 @@
 package com.nihil.music.feature.stats
 
 import android.content.Context
+import androidx.room.withTransaction
+import com.nihil.music.core.database.NihilDatabase
 import com.nihil.music.core.database.PlaybackSessionEntity
 import com.nihil.music.core.database.PlaylistDao
 import com.nihil.music.core.database.PlaylistEntity
+import com.nihil.music.core.database.PlaylistTrackCrossRef
 import com.nihil.music.core.database.StatsDao
 import com.nihil.music.core.database.TopArtistStat
 import com.nihil.music.core.database.TopTrackStat
 import com.nihil.music.core.database.TrackDao
 import com.nihil.music.core.database.TrackEntity
+import com.nihil.music.shared.StatsCalculations
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,18 +31,8 @@ import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
-enum class StatsPeriod(val label: String) {
-    DAY("День"),
-    WEEK("Неделя"),
-    MONTH("Месяц"),
-    ALL("Всё время"),
-}
-
-data class ChartBucket(
-    val label: String,
-    val listenedMinutes: Float,
-    val plays: Int,
-)
+typealias StatsPeriod = com.nihil.music.shared.StatsPeriod
+typealias ChartBucket = com.nihil.music.shared.ChartBucket
 
 data class ArtistTrackItem(
     val track: TrackEntity,
@@ -67,11 +61,13 @@ data class NihilBackupData(
     val tracks: List<TrackEntity>,
     val playlists: List<PlaylistEntity>,
     val sessions: List<PlaybackSessionEntity>,
+    val playlistTracks: List<PlaylistTrackCrossRef> = emptyList(),
 )
 
 @Singleton
 class StatsRepository @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val db: NihilDatabase,
     private val statsDao: StatsDao,
     private val trackDao: TrackDao,
     private val playlistDao: PlaylistDao,
@@ -92,21 +88,14 @@ class StatsRepository @Inject constructor(
         val completed = raw.completedPlays ?: 0
         val prevMs = prevRaw?.totalListenedMs ?: 0L
 
-        val deltaPercent = when {
-            period == StatsPeriod.ALL -> null
-            prevMs <= 0L && totalMs > 0L -> 100
-            prevMs <= 0L -> null
-            else -> (((totalMs - prevMs).toFloat() / prevMs) * 100f).toInt()
-        }
+        val deltaPercent = StatsCalculations.computeDeltaPercent(period, totalMs, prevMs)
+        val completionRate = StatsCalculations.computeCompletionRate(totalPlays, completed)
 
-        val completionRate = if (totalPlays > 0) {
-            ((completed.toFloat() / totalPlays) * 100f).toInt().coerceIn(0, 100)
-        } else 0
-
-        val sessions = statsDao.getAllSessions().filter { it.startedAt in fromMs until toMs }
+        val sessions = statsDao.getSessionsInRange(fromMs, toMs)
         val buckets = buildBuckets(period, fromMs, toMs, sessions)
         val topTracks = statsDao.getTopTracks(fromMs, toMs, limit = 10)
         // Group artists case-insensitively in Kotlin because SQLite LOWER() is ASCII-only (misses Cyrillic like Арктида/АрктидА!)
+        val aggregates = statsDao.getTrackAggregatesInRange(fromMs, toMs)
         val trackMap = trackDao.getAll().associateBy { it.id }
         data class ArtistAgg(
             val nameCounts: MutableMap<String, Int> = mutableMapOf(),
@@ -115,16 +104,16 @@ class StatsRepository @Inject constructor(
             val uniqueIds: MutableSet<Long> = mutableSetOf(),
         )
         val artistAggMap = mutableMapOf<String, ArtistAgg>()
-        for (s in sessions) {
-            if (s.listenedMs <= 0L) continue
-            val track = trackMap[s.trackId] ?: continue
+        for (aggRow in aggregates) {
+            if (aggRow.totalListenedMs <= 0L) continue
+            val track = trackMap[aggRow.trackId] ?: continue
             val rawName = track.artist.trim().ifBlank { "Неизвестный исполнитель" }
             val key = rawName.lowercase(ruLocale)
             val agg = artistAggMap.getOrPut(key) { ArtistAgg() }
             agg.nameCounts[rawName] = (agg.nameCounts[rawName] ?: 0) + 1
-            if (s.countedAsPlay) agg.playCount++
-            agg.totalMs += s.listenedMs
-            agg.uniqueIds += s.trackId
+            agg.playCount += aggRow.playCount
+            agg.totalMs += aggRow.totalListenedMs
+            agg.uniqueIds += aggRow.trackId
         }
         val topArtists = artistAggMap.values
             .filter { it.totalMs > 0L }
@@ -289,9 +278,9 @@ class StatsRepository @Inject constructor(
     }
 
     private suspend fun calculateStreakDays(today: LocalDate): Int {
-        val timestamps = statsDao.getListeningTimestamps()
-        if (timestamps.isEmpty()) return 0
-        val days = timestamps.map { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }.toSet()
+        val dayStrings = statsDao.getListeningDaysLocal()
+        if (dayStrings.isEmpty()) return 0
+        val days = dayStrings.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.toSet()
         var cursor = if (today in days) today else today.minusDays(1)
         var streak = 0
         while (cursor in days) {
@@ -321,21 +310,15 @@ class StatsRepository @Inject constructor(
         }
         if (matchingTracks.isEmpty()) return@withContext emptyList()
 
-        val sessions = statsDao.getAllSessions().filter { it.startedAt in fromMs until toMs }
-        val playsByTrack = mutableMapOf<Long, Int>()
-        val msByTrack = mutableMapOf<Long, Long>()
-        for (s in sessions) {
-            if (s.listenedMs <= 0L) continue
-            if (s.countedAsPlay) playsByTrack[s.trackId] = (playsByTrack[s.trackId] ?: 0) + 1
-            msByTrack[s.trackId] = (msByTrack[s.trackId] ?: 0L) + s.listenedMs
-        }
+        val aggByTrack = statsDao.getTrackAggregatesInRange(fromMs, toMs).associateBy { it.trackId }
 
         matchingTracks
             .map { track ->
+                val agg = aggByTrack[track.id]
                 ArtistTrackItem(
                     track = track,
-                    playCount = playsByTrack[track.id] ?: 0,
-                    totalListenedMs = msByTrack[track.id] ?: 0L,
+                    playCount = agg?.playCount ?: 0,
+                    totalListenedMs = agg?.totalListenedMs ?: 0L,
                 )
             }
             .sortedWith(
@@ -353,9 +336,20 @@ class StatsRepository @Inject constructor(
             tracks = trackDao.getAll(),
             playlists = playlistDao.getAll(),
             sessions = statsDao.getAllSessions(),
+            playlistTracks = playlistDao.getAllCrossRefs(),
         )
         file.writeText(json.encodeToString(payload))
         file
+    }
+
+    private fun csvSafeCell(raw: String): String {
+        val clean = raw.replace('\r', ' ').replace('\n', ' ')
+        val neutralized = if (clean.isNotEmpty() && clean[0] in charArrayOf('=', '+', '-', '@', '\t')) {
+            "'$clean"
+        } else {
+            clean
+        }
+        return neutralized.replace("\"", "\"\"")
     }
 
     suspend fun exportSessionsCsv(): File = withContext(Dispatchers.IO) {
@@ -364,24 +358,30 @@ class StatsRepository @Inject constructor(
         val tracksById = trackDao.getAll().associateBy { it.id }
         val sessions = statsDao.getAllSessions()
         val fmt = DateTimeFormatter.ISO_OFFSET_DATE_TIME
-        val sb = StringBuilder("started_at,track,artist,listened_sec,duration_sec,counted_play,completed\n")
-        sessions.forEach { s ->
-            val track = tracksById[s.trackId]
-            val dateStr = Instant.ofEpochMilli(s.startedAt).atZone(zone).format(fmt)
-            val title = (track?.title ?: "ID:${s.trackId}").replace("\"", "\"\"")
-            val artist = (track?.artist ?: "").replace("\"", "\"\"")
-            sb.append("$dateStr,\"$title\",\"$artist\",${s.listenedMs / 1000},${s.trackDurationMs / 1000},${s.countedAsPlay},${s.isCompleted}\n")
+        file.bufferedWriter(Charsets.UTF_8).use { writer ->
+            writer.write("started_at,track,artist,listened_sec,duration_sec,counted_play,completed\n")
+            sessions.forEach { s ->
+                val track = tracksById[s.trackId]
+                val dateStr = Instant.ofEpochMilli(s.startedAt).atZone(zone).format(fmt)
+                val title = csvSafeCell(track?.title ?: "ID:${s.trackId}")
+                val artist = csvSafeCell(track?.artist ?: "")
+                writer.write("$dateStr,\"$title\",\"$artist\",${s.listenedMs / 1000},${s.trackDurationMs / 1000},${s.countedAsPlay},${s.isCompleted}\n")
+            }
         }
-        file.writeText(sb.toString())
         file
     }
 
     suspend fun importJsonBackup(rawJson: String): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val backup = json.decodeFromString<NihilBackupData>(rawJson)
-            trackDao.insertAll(backup.tracks)
-            playlistDao.insertAll(backup.playlists)
-            statsDao.insertSessions(backup.sessions)
+            db.withTransaction {
+                trackDao.insertAll(backup.tracks)
+                playlistDao.insertAll(backup.playlists)
+                if (backup.playlistTracks.isNotEmpty()) {
+                    playlistDao.insertAllCrossRefs(backup.playlistTracks)
+                }
+                statsDao.insertSessionsIgnore(backup.sessions)
+            }
             backup.sessions.size
         }
     }

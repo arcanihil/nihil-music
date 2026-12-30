@@ -188,6 +188,8 @@ class DesktopVkClient(
         hintArtist: String? = null,
         hintCoverUrl: String? = null,
         onProgress: (Float, String) -> Unit,
+        onProcessStarted: (Process) -> Unit = {},
+        onProcessFinished: (Process) -> Unit = {},
     ): File {
         if (cookieHeader.isBlank()) {
             error("Для скачивания музыки VK сначала подключите VK (cookies) в разделе «Настройки»")
@@ -318,11 +320,17 @@ class DesktopVkClient(
                 add(outFile.absolutePath)
             }
             val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-            val errOut = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
-            val code = proc.waitFor()
-            if (code != 0 || !outFile.exists() || outFile.length() == 0L) {
-                outFile.delete()
-                error("ffmpeg ошибка ($code): ${errOut.takeLast(300)}")
+            onProcessStarted(proc)
+            try {
+                val errOut = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
+                val code = proc.waitFor()
+                if (code != 0 || !outFile.exists() || outFile.length() == 0L) {
+                    outFile.delete()
+                    error("ffmpeg ошибка ($code): ${errOut.takeLast(300)}")
+                }
+            } finally {
+                onProcessFinished(proc)
+                runCatching { if (proc.isAlive) proc.destroyForcibly() }
             }
             onProgress(1f, "Готово")
             return outFile

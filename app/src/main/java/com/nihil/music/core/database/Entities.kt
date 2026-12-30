@@ -11,7 +11,10 @@ import kotlinx.serialization.Serializable
     tableName = "tracks",
     indices = [
         Index(value = ["uri"], unique = true),
+        Index(value = ["filePath"]),
         Index(value = ["artist"]),
+        Index(value = ["title"]),
+        Index(value = ["isFavorite"]),
         Index(value = ["addedAt"]),
     ],
 )
@@ -47,6 +50,7 @@ data class PlaylistEntity(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+@Serializable
 @Entity(
     tableName = "playlist_tracks",
     primaryKeys = ["playlistId", "trackId"],

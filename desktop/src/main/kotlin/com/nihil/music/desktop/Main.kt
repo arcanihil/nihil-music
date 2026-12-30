@@ -109,6 +109,7 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.InetAddress
@@ -117,23 +118,38 @@ import java.net.Socket
 import java.nio.channels.FileLock
 import javax.imageio.ImageIO
 import javax.swing.JFileChooser
+import javax.swing.SwingUtilities
 import javax.swing.filechooser.FileNameExtensionFilter
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
 
 private const val SINGLE_INSTANCE_PORT = 47621
 
-private fun acquireSingleInstanceOrSignalExisting(): Pair<ServerSocket, FileLock>? {
+private class SingleInstanceHandle(
+    val server: ServerSocket,
+    val lock: FileLock,
+    val raf: RandomAccessFile,
+) {
+    fun close() {
+        runCatching { server.close() }
+        runCatching { lock.release() }
+        runCatching { raf.close() }
+    }
+}
+
+private fun acquireSingleInstanceOrSignalExisting(): SingleInstanceHandle? {
     val appData = System.getenv("APPDATA")
     val dir = if (!appData.isNullOrBlank()) File(appData, "NihilMusic") else File(System.getProperty("user.home"), ".nihil-music")
     dir.mkdirs()
     val lockFile = File(dir, "instance.lock")
+    var raf: RandomAccessFile? = null
     val lock = runCatching {
-        val raf = RandomAccessFile(lockFile, "rw")
-        raf.channel.tryLock()
+        RandomAccessFile(lockFile, "rw").also { raf = it }.channel.tryLock()
     }.getOrNull()
+    val openedRaf = raf
 
-    if (lock == null) {
+    if (lock == null || openedRaf == null) {
+        runCatching { openedRaf?.close() }
         // Another instance holds the OS file lock — ask it to bring its window to the front and exit!
         runCatching {
             Socket(InetAddress.getLoopbackAddress(), SINGLE_INSTANCE_PORT).use { s ->
@@ -150,6 +166,7 @@ private fun acquireSingleInstanceOrSignalExisting(): Pair<ServerSocket, FileLock
     }.getOrNull()
     if (server == null) {
         runCatching { lock.release() }
+        runCatching { openedRaf.close() }
         runCatching {
             Socket(InetAddress.getLoopbackAddress(), SINGLE_INSTANCE_PORT).use { s ->
                 s.soTimeout = 1000
@@ -159,12 +176,12 @@ private fun acquireSingleInstanceOrSignalExisting(): Pair<ServerSocket, FileLock
         }
         return null
     }
-    return server to lock
+    return SingleInstanceHandle(server, lock, openedRaf)
 }
 
 fun main() {
     // Atomic single-instance lock acquired synchronously BEFORE Compose starts (zero race condition!)
-    val (instanceServer, instanceLock) = acquireSingleInstanceOrSignalExisting() ?: exitProcess(0)
+    val singleInstance = acquireSingleInstanceOrSignalExisting() ?: exitProcess(0)
 
     val controller = DesktopController()
     val trayImage = runCatching {
@@ -185,13 +202,13 @@ fun main() {
         // Listen for second-launch "SHOW" signal
         LaunchedEffect(Unit) {
             thread(name = "nihil-single-instance", isDaemon = true) {
-                while (!instanceServer.isClosed) {
+                while (!singleInstance.server.isClosed) {
                     runCatching {
-                        val client = instanceServer.accept()
+                        val client = singleInstance.server.accept()
                         val msg = client.getInputStream().bufferedReader().readLine()
                         client.close()
                         if (msg == "SHOW") {
-                            windowVisible = true
+                            SwingUtilities.invokeLater { windowVisible = true }
                         }
                     }
                 }
@@ -199,8 +216,7 @@ fun main() {
         }
 
         val exitCleanly: () -> Unit = {
-            runCatching { instanceServer.close() }
-            runCatching { instanceLock.release() }
+            singleInstance.close()
             controller.shutdown()
             exitApplication()
         }
@@ -280,8 +296,24 @@ private fun DesktopAppRoot(
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var showMergeArtists by remember { mutableStateOf(false) }
 
+    val cachedPlayCounts = remember(state.library.sessions) {
+        controller.playCounts()
+    }
+    val cachedVisibleTracks = remember(
+        state.library,
+        state.page,
+        state.selectedPlaylistId,
+        state.searchQuery,
+        state.sortMode,
+    ) {
+        controller.visibleTracks()
+    }
+    val localTrackCount = remember(state.library.tracks) {
+        state.library.tracks.count { !it.uri.startsWith("remote://") }
+    }
+
     ArcaneBackground(
-        showStars = state.settings.showStarsBackground,
+        showStars = state.settings.showStarsBackground && !state.isFullPlayerVisible,
         modifier = Modifier.fillMaxSize(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -289,7 +321,7 @@ private fun DesktopAppRoot(
             Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 SidebarRail(
                     page = state.page,
-                    trackCount = state.library.tracks.count { !it.uri.startsWith("remote://") },
+                    trackCount = localTrackCount,
                     onSelectPage = controller::setPage,
                 )
 
@@ -299,13 +331,13 @@ private fun DesktopAppRoot(
                             LibraryContent(
                                 title = if (state.page == DesktopPage.FAVORITES) "Избранное" else "Медиатека",
                                 state = state,
-                                tracks = controller.visibleTracks(),
-                                playCounts = controller.playCounts(),
+                                tracks = cachedVisibleTracks,
+                                playCounts = cachedPlayCounts,
                                 onSearch = controller::setSearchQuery,
                                 onSort = controller::setSortMode,
                                 onRescan = { controller.rescanFolders() },
                                 onShuffleSmart = controller::playShuffledSmart,
-                                onPlay = { t -> controller.playTrack(t, controller.visibleTracks()) },
+                                onPlay = { t -> controller.playTrack(t, cachedVisibleTracks) },
                                 onToggleFav = controller::toggleFavorite,
                                 onAddToPlaylist = { t -> trackForPlaylist = t },
                                 onRemoveFromList = { t -> controller.deleteTrack(t, fromDisk = false) },
@@ -408,6 +440,7 @@ private fun DesktopAppRoot(
 
             BottomPlayerBar(
                 state = state,
+                progressFlow = controller.progress,
                 onTogglePlay = controller::togglePlayPause,
                 onPrev = controller::skipPrevious,
                 onNext = { controller.skipNext() },
@@ -428,6 +461,7 @@ private fun DesktopAppRoot(
             FullPlayerOverlay(
                 track = cur,
                 state = state,
+                progressFlow = controller.progress,
                 onSampleBars = controller::copyVisualizerBars,
                 onClose = { controller.setFullPlayerVisible(false) },
                 onTogglePlay = controller::togglePlayPause,
@@ -894,13 +928,16 @@ private fun PlaylistsContent(
                 }
             }
         } else {
-            val tracks = controller.visibleTracks()
+            val tracks = remember(state.library, state.selectedPlaylistId, state.searchQuery, state.sortMode) {
+                controller.visibleTracks()
+            }
+            val counts = remember(state.library.sessions) { controller.playCounts() }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(tracks, key = { it.id }) { t ->
                     val isCur = state.currentTrack?.id == t.id
                     TrackRowDesktop(
                         track = t,
-                        playCount = controller.playCounts()[t.id] ?: 0,
+                        playCount = counts[t.id] ?: 0,
                         isCurrent = isCur,
                         isPlaying = isCur && state.isPlaying,
                         onPlay = { controller.playTrack(t, tracks) },
@@ -1461,6 +1498,7 @@ private fun DownloadsContent(
 @Composable
 private fun BottomPlayerBar(
     state: DesktopUiState,
+    progressFlow: StateFlow<DesktopPlaybackProgress>,
     onTogglePlay: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -1474,7 +1512,6 @@ private fun BottomPlayerBar(
     onExpand: () -> Unit,
 ) {
     val cur = state.currentTrack
-    val frac = if (state.durationMs > 0L) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
 
     Column(
         modifier = Modifier
@@ -1482,10 +1519,7 @@ private fun BottomPlayerBar(
             .background(Color(0xFF0A1315))
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        ArcaneSeekBar(
-            fraction = frac,
-            onSeek = { f -> onSeek((f * state.durationMs).toLong()) },
-        )
+        DesktopProgressBarLeaf(progressFlow = progressFlow, onSeek = onSeek)
         Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             // Left: Track info
@@ -1494,13 +1528,7 @@ private fun BottomPlayerBar(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(cur?.title ?: "Ничего не играет", style = MaterialTheme.typography.titleMedium, color = StarlightWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        cur?.let { "${it.artist.ifBlank { "Неизвестный" }} • ${formatDurationMs(state.positionMs)} / ${formatDurationMs(state.durationMs)}" } ?: "Выберите трек",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MistLavender,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    DesktopBottomSubtitleLeaf(track = cur, progressFlow = progressFlow)
                 }
                 if (cur != null) {
                     IconButton(onClick = onToggleFav) {
@@ -1548,9 +1576,38 @@ private fun BottomPlayerBar(
 }
 
 @Composable
+private fun DesktopProgressBarLeaf(
+    progressFlow: StateFlow<DesktopPlaybackProgress>,
+    onSeek: (Long) -> Unit,
+) {
+    val prog by progressFlow.collectAsState()
+    val frac = if (prog.durationMs > 0L) (prog.positionMs.toFloat() / prog.durationMs).coerceIn(0f, 1f) else 0f
+    ArcaneSeekBar(
+        fraction = frac,
+        onSeek = { f -> onSeek((f * prog.durationMs).toLong()) },
+    )
+}
+
+@Composable
+private fun DesktopBottomSubtitleLeaf(
+    track: TrackEntity?,
+    progressFlow: StateFlow<DesktopPlaybackProgress>,
+) {
+    val prog by progressFlow.collectAsState()
+    Text(
+        track?.let { "${it.artist.ifBlank { "Неизвестный" }} • ${formatDurationMs(prog.positionMs)} / ${formatDurationMs(prog.durationMs)}" } ?: "Выберите трек",
+        style = MaterialTheme.typography.bodySmall,
+        color = MistLavender,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
 private fun FullPlayerOverlay(
     track: TrackEntity,
     state: DesktopUiState,
+    progressFlow: StateFlow<DesktopPlaybackProgress>,
     onSampleBars: (FloatArray) -> Unit,
     onClose: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -1562,7 +1619,6 @@ private fun FullPlayerOverlay(
     onToggleFav: () -> Unit,
     onOpenEq: () -> Unit,
 ) {
-    val frac = if (state.durationMs > 0L) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
     ArcaneBackground(showStars = state.settings.showStarsBackground, modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize().padding(32.dp),
@@ -1588,14 +1644,7 @@ private fun FullPlayerOverlay(
             Text(track.title, style = MaterialTheme.typography.displayLarge, color = StarlightWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(track.artist.ifBlank { "Неизвестный исполнитель" }, style = MaterialTheme.typography.titleMedium, color = MistLavender)
             Spacer(Modifier.height(24.dp))
-            Box(Modifier.width(560.dp)) {
-                ArcaneSeekBar(frac, onSeek = { f -> onSeek((f * state.durationMs).toLong()) })
-            }
-            Row(Modifier.width(560.dp)) {
-                Text(formatDurationMs(state.positionMs), style = MaterialTheme.typography.bodySmall, color = MistLavender)
-                Spacer(Modifier.weight(1f))
-                Text(formatDurationMs(state.durationMs), style = MaterialTheme.typography.bodySmall, color = MistLavender)
-            }
+            DesktopFullSeekLeaf(progressFlow = progressFlow, onSeek = onSeek)
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                 IconButton(onClick = onToggleShuffle) { Icon(Icons.Rounded.Shuffle, null, tint = if (state.settings.shuffleEnabled) CelestialGold else DuskSlate) }
@@ -1618,6 +1667,23 @@ private fun FullPlayerOverlay(
             }
             Spacer(Modifier.weight(0.6f))
         }
+    }
+}
+
+@Composable
+private fun DesktopFullSeekLeaf(
+    progressFlow: StateFlow<DesktopPlaybackProgress>,
+    onSeek: (Long) -> Unit,
+) {
+    val prog by progressFlow.collectAsState()
+    val frac = if (prog.durationMs > 0L) (prog.positionMs.toFloat() / prog.durationMs).coerceIn(0f, 1f) else 0f
+    Box(Modifier.width(560.dp)) {
+        ArcaneSeekBar(frac, onSeek = { f -> onSeek((f * prog.durationMs).toLong()) })
+    }
+    Row(Modifier.width(560.dp)) {
+        Text(formatDurationMs(prog.positionMs), style = MaterialTheme.typography.bodySmall, color = MistLavender)
+        Spacer(Modifier.weight(1f))
+        Text(formatDurationMs(prog.durationMs), style = MaterialTheme.typography.bodySmall, color = MistLavender)
     }
 }
 

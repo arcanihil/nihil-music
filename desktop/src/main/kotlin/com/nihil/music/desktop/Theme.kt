@@ -42,6 +42,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -64,8 +65,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import javax.imageio.ImageIO
 import kotlin.math.PI
 import kotlin.math.cos
@@ -152,39 +154,38 @@ fun ArcaneBackground(
                 Brush.verticalGradient(
                     colors = listOf(VoidObsidian, MidnightIndigo, VoidObsidian),
                 ),
-            ),
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                brush = Brush.radialGradient(
+            )
+            .drawWithCache {
+                val topCenter = Offset(size.width * 0.18f, size.height * 0.12f)
+                val bottomCenter = Offset(size.width * 0.85f, size.height * 0.85f)
+                val topRadius = size.maxDimension * 0.55f
+                val bottomRadius = size.maxDimension * 0.50f
+                val topBrush = Brush.radialGradient(
                     colors = listOf(primaryGlow.copy(alpha = 0.20f), Color.Transparent),
-                    center = Offset(size.width * 0.18f, size.height * 0.12f),
-                    radius = size.maxDimension * 0.55f,
-                ),
-                radius = size.maxDimension * 0.55f,
-                center = Offset(size.width * 0.18f, size.height * 0.12f),
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
+                    center = topCenter,
+                    radius = topRadius,
+                )
+                val bottomBrush = Brush.radialGradient(
                     colors = listOf(secondaryGlow.copy(alpha = 0.12f), Color.Transparent),
-                    center = Offset(size.width * 0.85f, size.height * 0.85f),
-                    radius = size.maxDimension * 0.50f,
-                ),
-                radius = size.maxDimension * 0.50f,
-                center = Offset(size.width * 0.85f, size.height * 0.85f),
-            )
-            if (showStars) {
-                stars.forEach { (fx, fy, r) ->
-                    drawCircle(
-                        color = AstralCyan.copy(alpha = 0.16f),
-                        radius = r,
-                        center = Offset(size.width * fx, size.height * fy),
-                    )
+                    center = bottomCenter,
+                    radius = bottomRadius,
+                )
+                onDrawBehind {
+                    drawCircle(brush = topBrush, radius = topRadius, center = topCenter)
+                    drawCircle(brush = bottomBrush, radius = bottomRadius, center = bottomCenter)
+                    if (showStars) {
+                        stars.forEach { (fx, fy, r) ->
+                            drawCircle(
+                                color = AstralCyan.copy(alpha = 0.16f),
+                                radius = r,
+                                center = Offset(size.width * fx, size.height * fy),
+                            )
+                        }
+                    }
                 }
-            }
-        }
-        content()
-    }
+            },
+        content = content,
+    )
 }
 
 @Composable
@@ -207,7 +208,34 @@ fun ArcaneGlassCard(
     )
 }
 
-private val imageCache = ConcurrentHashMap<String, ImageBitmap>()
+private const val MAX_IMAGE_CACHE_ENTRIES = 80
+private val imageCacheLock = Any()
+private val imageCache = object : LinkedHashMap<String, ImageBitmap>(MAX_IMAGE_CACHE_ENTRIES, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
+        size > MAX_IMAGE_CACHE_ENTRIES
+}
+
+private fun decodeScaledCover(file: File): ImageBitmap? {
+    val src = ImageIO.read(file) ?: return null
+    val maxDim = 360
+    val w = src.width
+    val h = src.height
+    if (w <= maxDim && h <= maxDim) {
+        return src.toComposeImageBitmap()
+    }
+    val scale = maxDim.toDouble() / maxOf(w, h).toDouble()
+    val nw = (w * scale).toInt().coerceAtLeast(1)
+    val nh = (h * scale).toInt().coerceAtLeast(1)
+    val dst = BufferedImage(nw, nh, BufferedImage.TYPE_INT_ARGB)
+    val g = dst.createGraphics()
+    try {
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        g.drawImage(src, 0, 0, nw, nh, null)
+    } finally {
+        g.dispose()
+    }
+    return dst.toComposeImageBitmap()
+}
 
 @Composable
 fun DesktopCoverArt(
@@ -216,20 +244,19 @@ fun DesktopCoverArt(
     shape: Shape = RoundedCornerShape(10.dp),
     iconSize: Dp = 20.dp,
 ) {
-    var bitmap by remember(coverPath) { mutableStateOf(coverPath?.let { imageCache[it] }) }
+    var bitmap by remember(coverPath) {
+        mutableStateOf(coverPath?.let { synchronized(imageCacheLock) { imageCache[it] } })
+    }
     LaunchedEffect(coverPath) {
         if (coverPath.isNullOrBlank() || bitmap != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
                 val f = File(coverPath)
-                if (f.exists() && f.length() > 0L) {
-                    val img = ImageIO.read(f) ?: return@runCatching null
-                    img.toComposeImageBitmap()
-                } else null
+                if (f.exists() && f.length() > 0L) decodeScaledCover(f) else null
             }.getOrNull()
         }
         if (loaded != null) {
-            imageCache[coverPath] = loaded
+            synchronized(imageCacheLock) { imageCache[coverPath] = loaded }
             bitmap = loaded
         }
     }

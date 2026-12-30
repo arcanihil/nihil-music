@@ -6,15 +6,22 @@ import com.nihil.music.core.database.PlaylistEntity
 import com.nihil.music.core.database.TrackEntity
 import com.nihil.music.feature.player.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
+import kotlin.math.pow
 
 enum class LibraryTab(val label: String) {
     ALL("Все треки"),
@@ -46,7 +53,7 @@ data class LibraryUiState(
     val availableFolders: List<LibraryRepository.AudioFolderInfo> = emptyList(),
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val repository: LibraryRepository,
@@ -57,11 +64,14 @@ class LibraryViewModel @Inject constructor(
     private val _selectedPlaylist = MutableStateFlow<PlaylistEntity?>(null)
     private val _sortMode = MutableStateFlow(LibrarySort.RECENT)
     private val _searchQuery = MutableStateFlow("")
+    private val _debouncedQuery = _searchQuery
+        .debounce(180L)
+        .distinctUntilChanged()
     private val _isScanning = MutableStateFlow(false)
     private val _scanMessage = MutableStateFlow<String?>(null)
     private val _availableFolders = MutableStateFlow<List<LibraryRepository.AudioFolderInfo>>(emptyList())
 
-    private val baseTracks = combine(_selectedTab, _selectedPlaylist, _searchQuery) { tab, playlist, query ->
+    private val baseTracks = combine(_selectedTab, _selectedPlaylist, _debouncedQuery) { tab, playlist, query ->
         Triple(tab, playlist, query)
     }.flatMapLatest { (tab, playlist, query) ->
         when {
@@ -121,7 +131,9 @@ class LibraryViewModel @Inject constructor(
             scanMessage = meta.msg,
             availableFolders = meta.folders,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
 
     private data class Quad(
         val sort: LibrarySort,
@@ -157,19 +169,26 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch {
             _isScanning.value = true
             _scanMessage.value = null
-            val mig = runCatching {
-                repository.migrateDownloadedFilesMetadataDetailed(
-                    skipTrackId = playerController.state.value.currentTrack?.id,
-                )
-            }.getOrNull()
-            val added = runCatching { repository.scanDeviceAudio() }.getOrDefault(0)
-            _isScanning.value = false
-            _scanMessage.value = when {
-                mig != null && mig.failed > 0 ->
-                    "Теги: ок=${mig.tagged}, err=${mig.failed} (${mig.lastError?.take(45).orEmpty()})"
-                mig != null && mig.tagged > 0 -> "Записано тегов: ${mig.tagged}"
-                added > 0 -> "Найдено новых треков: $added"
-                else -> "Медиатека актуальна"
+            try {
+                val mig = try {
+                    repository.migrateDownloadedFilesMetadataDetailed(
+                        skipTrackId = playerController.state.value.currentTrack?.id,
+                    )
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    null
+                }
+                val added = repository.scanDeviceAudio()
+                _scanMessage.value = when {
+                    mig != null && mig.failed > 0 ->
+                        "Теги: ок=${mig.tagged}, err=${mig.failed} (${mig.lastError?.take(45).orEmpty()})"
+                    mig != null && mig.tagged > 0 -> "Записано тегов: ${mig.tagged}"
+                    added > 0 -> "Найдено новых треков: $added"
+                    else -> "Медиатека актуальна"
+                }
+            } finally {
+                _isScanning.value = false
             }
         }
     }
@@ -191,31 +210,24 @@ class LibraryViewModel @Inject constructor(
     }
 
     /**
-     * Weighted shuffle using actual listening play counts:
-     * weight = 1 + playCount (most-played tracks rise toward the front while unheard tracks still appear).
+     * Weighted shuffle using actual listening play counts in O(N log N) on Dispatchers.Default:
+     * weight = 1 + playCount (Efraimidis-Spirakis sampling).
      */
     fun playShuffledByPlayCount() {
         val list = uiState.value.tracks
         if (list.isEmpty()) return
         val plays = uiState.value.playCounts
-        val remaining = list.toMutableList()
-        val ordered = mutableListOf<TrackEntity>()
-        while (remaining.isNotEmpty()) {
-            val weights = remaining.map { 1.0 + (plays[it.id] ?: 0).toDouble() }
-            val totalWeight = weights.sum()
-            var pick = kotlin.random.Random.nextDouble(totalWeight)
-            var chosenIdx = remaining.lastIndex
-            for (i in remaining.indices) {
-                pick -= weights[i]
-                if (pick <= 0.0) {
-                    chosenIdx = i
-                    break
-                }
+        viewModelScope.launch {
+            val ordered = withContext(Dispatchers.Default) {
+                list.map { track ->
+                    val weight = 1.0 + (plays[track.id] ?: 0).toDouble()
+                    val u = kotlin.random.Random.nextDouble().coerceAtLeast(1e-9)
+                    track to u.pow(1.0 / weight)
+                }.sortedByDescending { it.second }.map { it.first }
             }
-            ordered += remaining.removeAt(chosenIdx)
+            playerController.playTrack(ordered.first(), ordered)
+            _scanMessage.value = "Умный микс по прослушиваниям"
         }
-        playerController.playTrack(ordered.first(), ordered)
-        _scanMessage.value = "Умный микс по прослушиваниям"
     }
 
     fun toggleFavorite(track: TrackEntity) {
@@ -356,7 +368,7 @@ class LibraryViewModel @Inject constructor(
         val pl = _selectedPlaylist.value ?: return
         if (trackIds.isEmpty()) return
         viewModelScope.launch {
-            trackIds.forEach { tid -> repository.addTrackToPlaylist(pl.id, tid) }
+            repository.addTracksToPlaylist(pl.id, trackIds)
             _scanMessage.value = "Добавлено треков: ${trackIds.size}"
         }
     }

@@ -232,7 +232,14 @@ class PlaybackService : MediaLibraryService() {
                 val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
                 serviceScope.launch(Dispatchers.IO) {
                     val items = when (parentId) {
-                        ROOT_ID -> trackDao.getAll().take(50).map { it.toBrowseMediaItem() }
+                        ROOT_ID -> {
+                            val safePage = page.coerceAtLeast(0)
+                            val safeSize = pageSize.coerceIn(1, 25)
+                            trackDao.getAll()
+                                .drop(safePage * safeSize)
+                                .take(safeSize)
+                                .map { it.toBrowseMediaItem() }
+                        }
                         else -> emptyList()
                     }
                     future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
@@ -289,12 +296,6 @@ class PlaybackService : MediaLibraryService() {
             .build()
 
     private fun TrackEntity.toBrowseMediaItem(): MediaItem {
-        val artworkBytes = if (!coverUri.isNullOrBlank() && coverUri.startsWith("file://")) {
-            runCatching {
-                val f = Uri.parse(coverUri).path?.let { java.io.File(it) }
-                if (f != null && f.exists() && f.length() in 1L..1_500_000L) f.readBytes() else null
-            }.getOrNull()
-        } else null
         return MediaItem.Builder()
             .setMediaId(id.toString())
             .setUri(Uri.parse(uri))
@@ -307,6 +308,7 @@ class PlaybackService : MediaLibraryService() {
                     .setIsBrowsable(false)
                     .setIsPlayable(true)
                     .apply {
+                        val artworkBytes = MediaArtworkHelper.loadCompressedArtworkBytes(this@PlaybackService, coverUri)
                         if (artworkBytes != null) {
                             setArtworkData(artworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
                         } else {

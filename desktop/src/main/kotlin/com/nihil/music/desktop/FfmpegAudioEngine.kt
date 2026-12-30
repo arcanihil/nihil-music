@@ -110,6 +110,9 @@ class FfmpegAudioEngine(
         isPausedFlag = true
         isPlayingFlag = false
         runCatching { activeLine?.stop() }
+        synchronized(fftLock) {
+            bars.fill(0.06f)
+        }
     }
 
     fun resume() {
@@ -190,12 +193,31 @@ class FfmpegAudioEngine(
                 proc = ProcessBuilder(cmd)
                     .redirectErrorStream(false)
                     .start()
+                if (generation.get() != gen) {
+                    runCatching { proc.destroyForcibly() }
+                    return@thread
+                }
                 activeProcess = proc
+
+                // Drain stderr asynchronously so ffmpeg never blocks on a full OS pipe buffer
+                val errReader = thread(name = "nihil-ffmpeg-err-$gen", isDaemon = true) {
+                    runCatching {
+                        proc.errorStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                            while (reader.readLine() != null) { /* drain */ }
+                        }
+                    }
+                }
 
                 val info = DataLine.Info(SourceDataLine::class.java, audioFormat)
                 line = (AudioSystem.getLine(info) as SourceDataLine).apply {
                     open(audioFormat, 16384)
                     start()
+                }
+                if (generation.get() != gen) {
+                    runCatching { line.stop() }
+                    runCatching { line.close() }
+                    runCatching { proc.destroyForcibly() }
+                    return@thread
                 }
                 activeLine = line
 
@@ -238,6 +260,7 @@ class FfmpegAudioEngine(
                     isPlayingFlag = false
                     onTrackEnded()
                 }
+                runCatching { errReader.join(150L) }
             } catch (ex: Exception) {
                 if (generation.get() == gen) {
                     isPlayingFlag = false
@@ -277,48 +300,43 @@ class FfmpegAudioEngine(
         } else 1.0
         val gain = vol * headroom
 
-        var i = 0
-        while (i + 3 < length) {
-            var left = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort() / 32768.0
-            var right = ((buf[i + 3].toInt() shl 8) or (buf[i + 2].toInt() and 0xFF)).toShort() / 32768.0
+        synchronized(fftLock) {
+            var i = 0
+            while (i + 3 < length) {
+                var left = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort() / 32768.0
+                var right = ((buf[i + 3].toInt() shl 8) or (buf[i + 2].toInt() and 0xFF)).toShort() / 32768.0
 
-            if (applyEq) {
-                synchronized(filterLock) {
-                    for (f in 0 until 6) {
-                        left = filtersL[f].process(left)
-                        right = filtersR[f].process(right)
+                if (applyEq) {
+                    synchronized(filterLock) {
+                        for (f in 0 until 6) {
+                            left = filtersL[f].process(left)
+                            right = filtersR[f].process(right)
+                        }
                     }
                 }
+
+                val outL = (left * gain).coerceIn(-1.0, 1.0)
+                val outR = (right * gain).coerceIn(-1.0, 1.0)
+
+                // Push mono sample to FFT ring buffer under fftLock
+                val mono = ((outL + outR) * 0.5).toFloat()
+                fftRing[fftWriteIdx] = mono
+                fftWriteIdx = (fftWriteIdx + 1) % fftSize
+
+                val sL = (outL * 32767.0).toInt().coerceIn(-32768, 32767)
+                val sR = (outR * 32767.0).toInt().coerceIn(-32768, 32767)
+                buf[i] = (sL and 0xFF).toByte()
+                buf[i + 1] = ((sL shr 8) and 0xFF).toByte()
+                buf[i + 2] = (sR and 0xFF).toByte()
+                buf[i + 3] = ((sR shr 8) and 0xFF).toByte()
+                i += 4
             }
-
-            val outL = (left * gain).coerceIn(-1.0, 1.0)
-            val outR = (right * gain).coerceIn(-1.0, 1.0)
-
-            // Push mono sample to FFT ring buffer
-            val mono = ((outL + outR) * 0.5).toFloat()
-            fftRing[fftWriteIdx] = mono
-            fftWriteIdx = (fftWriteIdx + 1) % fftSize
-
-            val sL = (outL * 32767.0).toInt().coerceIn(-32768, 32767)
-            val sR = (outR * 32767.0).toInt().coerceIn(-32768, 32767)
-            buf[i] = (sL and 0xFF).toByte()
-            buf[i + 1] = ((sL shr 8) and 0xFF).toByte()
-            buf[i + 2] = (sR and 0xFF).toByte()
-            buf[i + 3] = ((sR shr 8) and 0xFF).toByte()
-            i += 4
         }
 
         computeFftBars()
     }
 
     private fun computeFftBars() {
-        for (i in 0 until fftSize) {
-            val idx = (fftWriteIdx + i) % fftSize
-            fftReal[i] = (fftRing[idx] * hannWindow[i]).toDouble()
-            fftImag[i] = 0.0
-        }
-        fft(fftReal, fftImag)
-
         val binHz = sampleRate.toDouble() / fftSize
         val minFreq = 60.0
         val maxFreq = 9000.0
@@ -326,6 +344,13 @@ class FfmpegAudioEngine(
         val logMax = ln(maxFreq)
 
         synchronized(fftLock) {
+            for (i in 0 until fftSize) {
+                val idx = (fftWriteIdx + i) % fftSize
+                fftReal[i] = (fftRing[idx] * hannWindow[i]).toDouble()
+                fftImag[i] = 0.0
+            }
+            fft(fftReal, fftImag)
+
             for (b in 0 until BAR_COUNT) {
                 val f0 = kotlin.math.exp(logMin + (logMax - logMin) * b / BAR_COUNT)
                 val f1 = kotlin.math.exp(logMin + (logMax - logMin) * (b + 1) / BAR_COUNT)

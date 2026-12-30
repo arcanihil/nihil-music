@@ -276,6 +276,8 @@ class DesktopDownloader(
                             list.map { if (it.id == job.id) it.copy(status = DownloadStatus.RUNNING, progress = pct, statusMessage = msg) else it }
                         }
                     },
+                    onProcessStarted = { proc -> activeProcesses[job.id] = proc },
+                    onProcessFinished = { proc -> activeProcesses.remove(job.id, proc) },
                 )
             }
             vkAttempt.onSuccess { outFile ->

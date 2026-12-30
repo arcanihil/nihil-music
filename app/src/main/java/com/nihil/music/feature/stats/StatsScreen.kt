@@ -1,6 +1,5 @@
 package com.nihil.music.feature.stats
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,6 +43,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -276,12 +278,12 @@ fun StatsScreen(
                 }
             } else {
                 val maxMs = snap.topTracks.maxOf { it.totalListenedMs }.coerceAtLeast(1L)
-                items(snap.topTracks.size) { index ->
+                itemsIndexed(snap.topTracks, key = { _, item -> item.trackId }) { index, item ->
                     TopTrackRow(
                         rank = index + 1,
-                        item = snap.topTracks[index],
-                        fraction = snap.topTracks[index].totalListenedMs.toFloat() / maxMs,
-                        onClick = { viewModel.playTopTrack(snap.topTracks[index].trackId) },
+                        item = item,
+                        fraction = item.totalListenedMs.toFloat() / maxMs,
+                        onClick = { viewModel.playTopTrack(item.trackId) },
                     )
                 }
             }
@@ -293,8 +295,7 @@ fun StatsScreen(
                     ArcaneSectionTitle(title = "Топ исполнители")
                 }
                 val maxArtistMs = snap.topArtists.maxOf { it.totalListenedMs }.coerceAtLeast(1L)
-                items(snap.topArtists.size) { index ->
-                    val artistItem = snap.topArtists[index]
+                itemsIndexed(snap.topArtists, key = { _, item -> item.artist }) { index, artistItem ->
                     TopArtistRow(
                         rank = index + 1,
                         item = artistItem,
@@ -372,44 +373,53 @@ private fun ActivityBarChart(
         }
         return
     }
-    val maxVal = buckets.maxOf { it.listenedMinutes }.coerceAtLeast(1f)
+    val maxVal = remember(buckets) { buckets.maxOf { it.listenedMinutes }.coerceAtLeast(1f) }
+    val peakIdx = remember(buckets) { buckets.indices.maxByOrNull { buckets[it].listenedMinutes } ?: -1 }
     Column(modifier = modifier) {
-        Canvas(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(124.dp),
-        ) {
-            val count = buckets.size
-            val gap = (size.width / count) * 0.28f
-            val barWidth = (size.width - gap * (count - 1)) / count
-            val peakIdx = buckets.indices.maxByOrNull { buckets[it].listenedMinutes } ?: -1
-
-            buckets.forEachIndexed { idx, bucket ->
-                val x = idx * (barWidth + gap)
-                val heightFrac = (bucket.listenedMinutes / maxVal).coerceIn(0f, 1f)
-                val barH = (size.height * heightFrac).coerceAtLeast(if (bucket.listenedMinutes > 0f) 6.dp.toPx() else 2.dp.toPx())
-                val y = size.height - barH
-
-                val brush = when {
-                    bucket.listenedMinutes <= 0f -> Brush.verticalGradient(
+                .height(124.dp)
+                .drawWithCache {
+                    val emptyBrush = Brush.verticalGradient(
                         listOf(Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.04f)),
                     )
-                    idx == peakIdx -> Brush.verticalGradient(
+                    val peakBrush = Brush.verticalGradient(
                         listOf(CelestialGold, ArcaneAmethystGlow),
                     )
-                    else -> Brush.verticalGradient(
+                    val regularBrush = Brush.verticalGradient(
                         listOf(AstralCyan, ArcaneAmethyst),
                     )
-                }
+                    val corner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                    val minActiveH = 6.dp.toPx()
+                    val minEmptyH = 2.dp.toPx()
+                    val count = buckets.size
+                    val gap = (size.width / count) * 0.28f
+                    val barWidth = (size.width - gap * (count - 1)) / count
 
-                drawRoundRect(
-                    brush = brush,
-                    topLeft = Offset(x, y),
-                    size = Size(barWidth, barH),
-                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
-                )
-            }
-        }
+                    onDrawBehind {
+                        buckets.forEachIndexed { idx, bucket ->
+                            val x = idx * (barWidth + gap)
+                            val heightFrac = (bucket.listenedMinutes / maxVal).coerceIn(0f, 1f)
+                            val barH = (size.height * heightFrac).coerceAtLeast(
+                                if (bucket.listenedMinutes > 0f) minActiveH else minEmptyH,
+                            )
+                            val y = size.height - barH
+                            val brush = when {
+                                bucket.listenedMinutes <= 0f -> emptyBrush
+                                idx == peakIdx -> peakBrush
+                                else -> regularBrush
+                            }
+                            drawRoundRect(
+                                brush = brush,
+                                topLeft = Offset(x, y),
+                                size = Size(barWidth, barH),
+                                cornerRadius = corner,
+                            )
+                        }
+                    }
+                },
+        )
         Spacer(Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             buckets.forEach { bucket ->

@@ -234,25 +234,32 @@ class AudioTagger @Inject constructor(
                 val directSwapped = runCatching {
                     val stageDest = File(outputDir, ".nihil_swap_${System.nanoTime()}.$ext")
                     tmpOut.copyTo(stageDest, overwrite = true)
-                    val swapped = if (targetFile.canonicalPath == srcFile.canonicalPath) {
-                        srcFile.delete()
-                        stageDest.renameTo(targetFile) || runCatching {
-                            stageDest.copyTo(targetFile, overwrite = true)
-                            stageDest.delete()
-                            true
-                        }.getOrDefault(false)
-                    } else {
-                        if (targetFile.exists()) targetFile.delete()
-                        val ok = stageDest.renameTo(targetFile) || runCatching {
-                            stageDest.copyTo(targetFile, overwrite = true)
-                            stageDest.delete()
-                            true
-                        }.getOrDefault(false)
-                        if (ok && srcFile.exists()) srcFile.delete()
-                        ok
+                    val samePath = targetFile.canonicalPath == srcFile.canonicalPath
+                    val backupFile = if (samePath && srcFile.exists()) {
+                        File(outputDir, ".nihil_bak_${System.nanoTime()}.$ext")
+                    } else null
+                    val backedUp = backupFile == null || srcFile.renameTo(backupFile)
+                    if (!backedUp) {
+                        stageDest.delete()
+                        return@runCatching false
                     }
-                    if (!swapped) stageDest.delete()
-                    swapped && targetFile.exists() && targetFile.length() > 0L
+                    if (!samePath && targetFile.exists()) targetFile.delete()
+                    val moved = stageDest.renameTo(targetFile) || runCatching {
+                        stageDest.copyTo(targetFile, overwrite = true)
+                        stageDest.delete()
+                        true
+                    }.getOrDefault(false)
+                    val ok = moved && targetFile.exists() && targetFile.length() > 0L
+                    if (ok) {
+                        backupFile?.delete()
+                        if (!samePath && srcFile.exists()) srcFile.delete()
+                    } else {
+                        stageDest.delete()
+                        if (backupFile != null && backupFile.exists() && !srcFile.exists()) {
+                            backupFile.renameTo(srcFile)
+                        }
+                    }
+                    ok
                 }.getOrDefault(false)
 
                 var writePermissionSender: IntentSender? = null

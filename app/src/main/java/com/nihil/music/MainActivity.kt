@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +48,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -122,13 +126,26 @@ class MainActivity : ComponentActivity() {
                 val currentRoute = backStackEntry?.destination?.route ?: AppDestination.LIBRARY.route
 
                 var askedAudioEffectPerm by remember { mutableStateOf(false) }
+                var isForeground by remember { mutableStateOf(true) }
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        when (event) {
+                            Lifecycle.Event.ON_START -> isForeground = true
+                            Lifecycle.Event.ON_STOP -> isForeground = false
+                            else -> Unit
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
                 val visualizerPermLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission(),
                 ) { granted ->
                     if (granted) visualizerManager.onPermissionGranted()
                 }
-                LaunchedEffect(playerState.isPlaying, playerState.isFullPlayerVisible) {
-                    val active = playerState.isPlaying && playerState.isFullPlayerVisible
+                LaunchedEffect(playerState.isPlaying, playerState.isFullPlayerVisible, isForeground) {
+                    val active = playerState.isPlaying && playerState.isFullPlayerVisible && isForeground
                     visualizerManager.setCaptureActive(active)
                     if (active && !askedAudioEffectPerm &&
                         ContextCompat.checkSelfPermission(
@@ -206,7 +223,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 ArcaneBackground(
-                    showStars = prefs.showStarsBackground,
+                    showStars = prefs.showStarsBackground && !playerState.isFullPlayerVisible,
                     appTheme = prefs.appTheme,
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
@@ -260,7 +277,9 @@ class MainActivity : ComponentActivity() {
                                 if (playerState.currentTrack != null) {
                                     MiniPlayerBar(
                                         state = playerState,
+                                        progressFlow = playerController.progress,
                                         appTheme = prefs.appTheme,
+                                        isAnimationActive = !playerState.isFullPlayerVisible,
                                         onExpand = playerController::openFullPlayer,
                                         onTogglePlay = playerController::togglePlayPause,
                                         onNext = playerController::skipNext,
@@ -284,6 +303,7 @@ class MainActivity : ComponentActivity() {
                         // Full-screen animated magical player overlay
                         FullPlayerOverlay(
                             state = playerState,
+                            progressFlow = playerController.progress,
                             eqState = eqState,
                             onSampleVisualizer = visualizerManager::copyBarsInto,
                             isVisualizerLive = isVisualizerLive,

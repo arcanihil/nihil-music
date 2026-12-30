@@ -25,7 +25,7 @@ object AppModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): NihilDatabase =
         Room.databaseBuilder(context, NihilDatabase::class.java, "nihil_music.db")
-            .fallbackToDestructiveMigration(dropAllTables = true)
+            .addMigrations(NihilDatabase.MIGRATION_1_2)
             .build()
 
     @Provides

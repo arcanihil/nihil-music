@@ -1,8 +1,10 @@
 package com.nihil.music.desktop
 
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +29,12 @@ enum class SortMode(val label: String) {
     ARTIST("По артисту"),
 }
 
+@Immutable
+data class DesktopPlaybackProgress(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+)
+
 data class DesktopUiState(
     val page: DesktopPage = DesktopPage.LIBRARY,
     val library: DesktopLibraryData = DesktopLibraryData(),
@@ -38,8 +46,6 @@ data class DesktopUiState(
     val queue: List<TrackEntity> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
     val isFullPlayerVisible: Boolean = false,
     val showEqDialog: Boolean = false,
     val showQueueDialog: Boolean = false,
@@ -121,6 +127,9 @@ class DesktopController {
     private val _state = MutableStateFlow(DesktopUiState())
     val state: StateFlow<DesktopUiState> = _state.asStateFlow()
 
+    private val _progress = MutableStateFlow(DesktopPlaybackProgress())
+    val progress: StateFlow<DesktopPlaybackProgress> = _progress.asStateFlow()
+
     // Playback tracking session state
     private val trackerLock = Any()
     private var activeTrackId = -1L
@@ -130,8 +139,8 @@ class DesktopController {
     private var playingSinceWall: Long? = null
     private var reachedEnd = false
 
-    private var lastSaveWall = 0L
-    private var pendingSeekUntil = 0L
+    @Volatile private var lastSaveWall = 0L
+    @Volatile private var pendingSeekUntil = 0L
 
     init {
         val loadedLib = storage.loadLibrary()
@@ -156,14 +165,16 @@ class DesktopController {
             audioEngine.play(restoredTrack.filePath, restoredPos, startPaused = true)
         }
 
+        _progress.value = DesktopPlaybackProgress(
+            positionMs = restoredPos,
+            durationMs = restoredTrack?.durationMs ?: 0L,
+        )
         _state.value = DesktopUiState(
             library = loadedLib,
             settings = loadedSettings,
             currentTrack = restoredTrack,
             queue = restoredQueue,
             currentIndex = if (restoredTrack != null) restoredIdx else -1,
-            positionMs = restoredPos,
-            durationMs = restoredTrack?.durationMs ?: 0L,
             ffmpegAvailable = ffmpegOk,
             ytDlpAvailable = ytDlpOk,
             ytDlpVersion = ytDlpVer,
@@ -249,13 +260,12 @@ class DesktopController {
         flushSession(endedEarly = true)
         startSession(track.id, track.durationMs, playing = true)
 
+        _progress.value = DesktopPlaybackProgress(positionMs = 0L, durationMs = track.durationMs)
         _state.update {
             it.copy(
                 currentTrack = track,
                 queue = effectiveQueue,
                 currentIndex = idx,
-                positionMs = 0L,
-                durationMs = track.durationMs,
                 isPlaying = true,
             )
         }
@@ -275,7 +285,7 @@ class DesktopController {
             audioEngine.pause()
             setSessionPlaying(false)
             _state.update { it.copy(isPlaying = false) }
-            savePlaybackState(cur.id, st.positionMs, st.queue)
+            savePlaybackState(cur.id, _progress.value.positionMs, st.queue)
         } else {
             audioEngine.resume()
             if (activeTrackId <= 0L) startSession(cur.id, cur.durationMs, playing = true)
@@ -286,9 +296,10 @@ class DesktopController {
 
     fun seekTo(positionMs: Long) {
         val st = _state.value
-        val safe = positionMs.coerceIn(0L, st.durationMs.coerceAtLeast(1L))
+        val dur = _progress.value.durationMs.coerceAtLeast(1L)
+        val safe = positionMs.coerceIn(0L, dur)
         pendingSeekUntil = System.currentTimeMillis() + 600L
-        _state.update { it.copy(positionMs = safe) }
+        _progress.update { it.copy(positionMs = safe) }
         audioEngine.seekTo(safe)
         st.currentTrack?.let { savePlaybackState(it.id, safe, st.queue) }
     }
@@ -309,7 +320,8 @@ class DesktopController {
             st.currentIndex + 1 < st.queue.size -> st.currentIndex + 1
             st.settings.repeatMode == RepeatMode.ALL || !autoFromEnd -> 0
             else -> {
-                _state.update { it.copy(isPlaying = false, positionMs = 0L) }
+                _progress.update { it.copy(positionMs = 0L) }
+                _state.update { it.copy(isPlaying = false) }
                 audioEngine.stop()
                 return
             }
@@ -320,7 +332,7 @@ class DesktopController {
     fun skipPrevious() {
         val st = _state.value
         if (st.queue.isEmpty()) return
-        if (st.positionMs > 4_000L) {
+        if (_progress.value.positionMs > 4_000L) {
             seekTo(0L)
             return
         }
@@ -376,7 +388,7 @@ class DesktopController {
 
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
-        audioEngine.setSpeed(clamped, _state.value.positionMs)
+        audioEngine.setSpeed(clamped, _progress.value.positionMs)
         val updated = _state.value.settings.copy(playbackSpeed = clamped)
         _state.update { it.copy(settings = updated) }
         storage.saveSettings(updated)
@@ -485,13 +497,15 @@ class DesktopController {
         )
         storage.saveLibrary(newLib)
         val newQueue = _state.value.queue.filterNot { it.id == track.id }
+        if (wasCurrent) {
+            _progress.value = DesktopPlaybackProgress()
+        }
         _state.update {
             it.copy(
                 library = newLib,
                 queue = newQueue,
                 currentTrack = if (wasCurrent) null else it.currentTrack,
                 isPlaying = if (wasCurrent) false else it.isPlaying,
-                positionMs = if (wasCurrent) 0L else it.positionMs,
                 statusMessage = if (fromDisk) "Трек «${track.title}» удалён в корзину / с диска" else "Трек убран из списка",
             )
         }
@@ -654,14 +668,27 @@ class DesktopController {
     fun shutdown() {
         downloader.cancelAllActive()
         val st = _state.value
-        st.currentTrack?.let { savePlaybackState(it.id, st.positionMs, st.queue) }
-        flushSession(endedEarly = true)
+        val curPos = _progress.value.positionMs
+        st.currentTrack?.let { cur ->
+            val updated = st.settings.copy(
+                lastTrackId = cur.id,
+                lastPositionMs = curPos.coerceAtLeast(0L),
+                lastQueueIds = st.queue.map { it.id }.take(250),
+            )
+            runCatching { storage.saveSettings(updated) }
+        }
+        val flushedLib = flushSessionToLibrary(endedEarly = true)
+        if (flushedLib != null) {
+            runCatching { storage.saveLibrary(flushedLib) }
+        }
         audioEngine.stop()
+        scope.cancel()
     }
 
     private fun handleEnginePosition(posMs: Long) {
         if (System.currentTimeMillis() < pendingSeekUntil) return
-        _state.update { it.copy(positionMs = posMs) }
+        val dur = _state.value.currentTrack?.durationMs ?: _progress.value.durationMs
+        _progress.value = DesktopPlaybackProgress(positionMs = posMs, durationMs = dur)
         val now = System.currentTimeMillis()
         if (now - lastSaveWall >= 5_000L) {
             lastSaveWall = now
@@ -714,7 +741,7 @@ class DesktopController {
         }
     }
 
-    private fun flushSession(endedEarly: Boolean) {
+    private fun flushSessionToLibrary(endedEarly: Boolean): DesktopLibraryData? {
         val session = synchronized(trackerLock) {
             if (activeTrackId <= 0L) return@synchronized null
             val now = System.currentTimeMillis()
@@ -739,7 +766,7 @@ class DesktopController {
                 countedAsPlay = counted,
                 skippedEarly = skipped,
             )
-        } ?: return
+        } ?: return null
 
         val lib = _state.value.library
         val newLib = lib.copy(
@@ -747,6 +774,11 @@ class DesktopController {
             sessions = lib.sessions + session.copy(id = lib.nextSessionId),
         )
         _state.update { it.copy(library = newLib) }
+        return newLib
+    }
+
+    private fun flushSession(endedEarly: Boolean) {
+        val newLib = flushSessionToLibrary(endedEarly) ?: return
         scope.launch { storage.saveLibrary(newLib) }
     }
 }

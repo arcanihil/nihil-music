@@ -4,31 +4,39 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
-import android.util.Log
-import com.nihil.music.feature.downloader.YtDlpEngine
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
+import coil3.request.crossfade
 import dagger.hilt.android.HiltAndroidApp
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import javax.inject.Inject
+import okio.Path.Companion.toOkioPath
+import java.io.File
 
 @HiltAndroidApp
-class NihilMusicApp : Application() {
-
-    @Inject
-    lateinit var ytDlpEngine: YtDlpEngine
-
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+class NihilMusicApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
-        appScope.launch {
-            runCatching { ytDlpEngine.ensureInitialized() }
-                .onFailure { Log.e("NihilMusicApp", "Failed to pre-init yt-dlp engine", it) }
-        }
     }
+
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        ImageLoader.Builder(context)
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.15)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, "image_cache").toOkioPath())
+                    .maxSizeBytes(64L * 1024 * 1024)
+                    .build()
+            }
+            .crossfade(120)
+            .build()
 
     private fun createNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

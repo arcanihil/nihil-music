@@ -22,5 +22,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "NihilMusic"
+include(":core-shared")
 include(":app")
 include(":desktop")

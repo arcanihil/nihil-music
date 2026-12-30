@@ -1,6 +1,5 @@
 package com.nihil.music.core.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,17 +9,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.nihil.music.core.database.TrackEntity
 import com.nihil.music.core.theme.ArcaneAmethyst
 import com.nihil.music.core.theme.ArcaneAmethystDeep
@@ -37,25 +43,38 @@ fun TrackCoverArt(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(12.dp),
     iconSize: Dp = 24.dp,
+    decodeSizePx: Int = 240,
 ) {
+    val bgBrush = remember {
+        Brush.linearGradient(
+            colors = listOf(ArcaneSurfaceElevated, ArcaneAmethystDeep.copy(alpha = 0.65f)),
+        )
+    }
     Box(
         modifier = modifier
             .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(ArcaneSurfaceElevated, ArcaneAmethystDeep.copy(alpha = 0.65f)),
-                ),
-            ),
+            .background(bgBrush),
         contentAlignment = Alignment.Center,
     ) {
         if (!coverUri.isNullOrBlank()) {
-            SubcomposeAsyncImage(
-                model = coverUri,
+            val context = LocalContext.current
+            var showFallback by remember(coverUri) { mutableStateOf(true) }
+            val request = remember(coverUri, decodeSizePx) {
+                ImageRequest.Builder(context)
+                    .data(coverUri)
+                    .size(decodeSizePx)
+                    .build()
+            }
+            if (showFallback) {
+                DefaultCoverRune(iconSize)
+            }
+            AsyncImage(
+                model = request,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-                error = { DefaultCoverRune(iconSize) },
-                loading = { DefaultCoverRune(iconSize) },
+                onSuccess = { showFallback = false },
+                onError = { showFallback = true },
             )
         } else {
             DefaultCoverRune(iconSize)
@@ -65,28 +84,31 @@ fun TrackCoverArt(
 
 @Composable
 private fun DefaultCoverRune(iconSize: Dp) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            drawCircle(
-                brush = Brush.radialGradient(
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val glow = Brush.radialGradient(
                     colors = listOf(ArcaneAmethyst.copy(alpha = 0.35f), Color.Transparent),
-                    radius = w * 0.65f,
-                ),
-            )
-            val diamond = Path().apply {
-                moveTo(w / 2f, h * 0.16f)
-                lineTo(w * 0.84f, h / 2f)
-                lineTo(w / 2f, h * 0.84f)
-                lineTo(w * 0.16f, h / 2f)
-                close()
-            }
-            drawPath(
-                path = diamond,
-                color = AstralCyan.copy(alpha = 0.18f),
-            )
-        }
+                    radius = (w * 0.65f).coerceAtLeast(1f),
+                )
+                val diamond = Path().apply {
+                    moveTo(w / 2f, h * 0.16f)
+                    lineTo(w * 0.84f, h / 2f)
+                    lineTo(w / 2f, h * 0.84f)
+                    lineTo(w * 0.16f, h / 2f)
+                    close()
+                }
+                val diamondColor = AstralCyan.copy(alpha = 0.18f)
+                onDrawBehind {
+                    drawCircle(brush = glow)
+                    drawPath(path = diamond, color = diamondColor)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
         Icon(
             imageVector = Icons.Rounded.MusicNote,
             contentDescription = null,

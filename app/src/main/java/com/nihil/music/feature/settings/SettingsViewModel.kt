@@ -13,6 +13,7 @@ import com.nihil.music.core.settings.UserPreferences
 import com.nihil.music.feature.downloader.YtDlpEngine
 import com.nihil.music.feature.library.LibraryRepository
 import com.nihil.music.feature.stats.StatsRepository
+import com.nihil.music.shared.SongKey
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -107,9 +108,7 @@ class SettingsViewModel @Inject constructor(
 
     fun saveVkCookies(cookieHeader: String) {
         viewModelScope.launch {
-            val hasAuth = listOf("remixsid=", "remixnsid=", "remixdsid=").any { m ->
-                cookieHeader.contains(m) && !cookieHeader.contains("${m}deleted") && !cookieHeader.contains("$m;")
-            }
+            val hasAuth = SongKey.hasVkAuthCookie(cookieHeader)
             appSettings.saveVkCookies(cookieHeader)
             _statusMsg.value = if (hasAuth) {
                 "Сессия VK сохранена и зашифрована (токен входа ✓)"

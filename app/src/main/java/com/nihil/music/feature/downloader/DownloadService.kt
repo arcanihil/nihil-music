@@ -30,12 +30,15 @@ class DownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<Long>(Channel.UNLIMITED)
-    private val pendingCount = AtomicInteger(0)
+    private val stateLock = Any()
+    private var pendingCount = 0
+    private var notificationManager: NotificationManager? = null
     // Run 1 heavy download/conversion at a time to prevent CPU spikes and overheating
     private val concurrency = Semaphore(1)
 
     override fun onCreate() {
         super.onCreate()
+        notificationManager = getSystemService(NotificationManager::class.java)
         startForegroundSafely(buildNotification("Nihil Music", "Подготовка загрузки...", 0, true))
         scope.launch {
             for (jobId in queue) {
@@ -44,12 +47,20 @@ class DownloadService : Service() {
                         concurrency.withPermit {
                             if (!downloadManager.isCancelled(jobId)) {
                                 downloadManager.executeJob(jobId) { title, message, progress ->
-                                    updateNotification(title, message, progress, progress in 1..99)
+                                    if (progress >= 100) {
+                                        postCompletionNotification(title, message)
+                                    } else {
+                                        updateNotification(title, message, progress, ongoing = true)
+                                    }
                                 }
                             }
                         }
                     } finally {
-                        if (pendingCount.decrementAndGet() <= 0) {
+                        val shouldStop = synchronized(stateLock) {
+                            pendingCount = (pendingCount - 1).coerceAtLeast(0)
+                            pendingCount == 0
+                        }
+                        if (shouldStop) {
                             stopForeground(STOP_FOREGROUND_REMOVE)
                             stopSelf()
                         }
@@ -61,11 +72,21 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_START_JOB) {
-            val jobId = intent.getLongExtra(EXTRA_JOB_ID, -1L)
-            if (jobId > 0L) {
-                pendingCount.incrementAndGet()
-                queue.trySend(jobId)
+        val jobId = if (intent?.action == ACTION_START_JOB) {
+            intent.getLongExtra(EXTRA_JOB_ID, -1L)
+        } else {
+            -1L
+        }
+        if (jobId > 0L) {
+            synchronized(stateLock) {
+                pendingCount++
+            }
+            queue.trySend(jobId)
+        } else {
+            val shouldStop = synchronized(stateLock) { pendingCount == 0 }
+            if (shouldStop) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
             }
         }
         return START_NOT_STICKY
@@ -80,8 +101,18 @@ class DownloadService : Service() {
     }
 
     private fun updateNotification(title: String, message: String, progress: Int, ongoing: Boolean) {
-        val nm = getSystemService(NotificationManager::class.java) ?: return
-        nm.notify(NOTIF_ID, buildNotification(title, message, progress, ongoing))
+        notificationManager?.notify(NOTIF_ID, buildNotification(title, message, progress, ongoing))
+    }
+
+    private fun postCompletionNotification(title: String, message: String) {
+        val notif = NotificationCompat.Builder(this, NihilMusicApp.CHANNEL_DOWNLOADS)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setAutoCancel(true)
+            .setOngoing(false)
+            .build()
+        notificationManager?.notify(SUMMARY_NOTIF_ID, notif)
     }
 
     private fun buildNotification(title: String, text: String, progress: Int, ongoing: Boolean): Notification {
@@ -107,5 +138,6 @@ class DownloadService : Service() {
         const val ACTION_START_JOB = "com.nihil.music.action.START_DOWNLOAD"
         const val EXTRA_JOB_ID = "extra_job_id"
         private const val NOTIF_ID = 4042
+        private const val SUMMARY_NOTIF_ID = 4043
     }
 }

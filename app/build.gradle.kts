@@ -18,8 +18,8 @@ android {
         applicationId = "com.nihil.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.0.7"
+        versionCode = 13
+        versionName = "1.0.8"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -84,6 +84,7 @@ ksp {
 }
 
 dependencies {
+    implementation(project(":core-shared"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

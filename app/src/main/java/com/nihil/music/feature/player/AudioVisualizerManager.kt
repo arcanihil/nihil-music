@@ -30,6 +30,8 @@ class AudioVisualizerManager @Inject constructor(
 
     @Volatile
     private var latestTargets = FloatArray(BAR_COUNT) { 0.06f }
+    private var scratchTargets = FloatArray(BAR_COUNT) { 0.06f }
+    private var rawMagsBuffer = FloatArray(0)
     private var prevSmoothed = FloatArray(BAR_COUNT) { 0.06f }
     private var runningPeak = 24f
 
@@ -76,10 +78,11 @@ class AudioVisualizerManager @Inject constructor(
             _isLive.value = false
             return
         }
+        var viz: Visualizer? = null
         runCatching {
             val sizeRange = Visualizer.getCaptureSizeRange()
             val targetSize = 256.coerceIn(sizeRange[0], sizeRange[1])
-            val viz = Visualizer(audioSessionId).apply {
+            viz = Visualizer(audioSessionId).apply {
                 captureSize = targetSize
                 scalingMode = Visualizer.SCALING_MODE_NORMALIZED
                 setDataCaptureListener(
@@ -100,6 +103,7 @@ class AudioVisualizerManager @Inject constructor(
             visualizer = viz
             _isLive.value = true
         }.onFailure { err ->
+            runCatching { viz?.release() }
             Log.w(TAG, "Visualizer init failed for session $audioSessionId", err)
             _isLive.value = false
         }
@@ -109,12 +113,15 @@ class AudioVisualizerManager @Inject constructor(
         val bins = fft.size / 2
         if (bins < 4) return
 
-        val nextTargets = FloatArray(BAR_COUNT)
+        val nextTargets = scratchTargets
         var frameMax = 0f
 
         // Map across ONLY the audible musical spectrum (~60 Hz - 9 kHz) so no bars sit dead in ultrasonic range
         val usableBins = (bins * 0.48f).toInt().coerceIn(8, bins - 1)
-        val rawMags = FloatArray(usableBins)
+        if (rawMagsBuffer.size < usableBins) {
+            rawMagsBuffer = FloatArray(usableBins)
+        }
+        val rawMags = rawMagsBuffer
         for (b in 1 until usableBins) {
             val re = fft[2 * b].toFloat()
             val im = fft[2 * b + 1].toFloat()
@@ -160,16 +167,19 @@ class AudioVisualizerManager @Inject constructor(
             nextTargets[i] = smooth
         }
 
+        val prev = latestTargets
         latestTargets = nextTargets
+        scratchTargets = prev
     }
 
     private fun releaseVisualizer() {
-        runCatching {
-            visualizer?.enabled = false
-            visualizer?.release()
-        }
+        val v = visualizer
         visualizer = null
         _isLive.value = false
+        if (v != null) {
+            runCatching { v.enabled = false }
+            runCatching { v.release() }
+        }
     }
 
     fun release() {

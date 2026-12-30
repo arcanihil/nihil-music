@@ -6,6 +6,7 @@ import com.nihil.music.core.database.TrackDao
 import com.nihil.music.core.database.TrackEntity
 import com.nihil.music.feature.player.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,10 +33,7 @@ class StatsViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(StatsUiState())
     val uiState: StateFlow<StatsUiState> = _uiState.asStateFlow()
-
-    init {
-        refresh()
-    }
+    private var refreshJob: Job? = null
 
     fun selectPeriod(period: StatsPeriod) {
         _uiState.update { it.copy(period = period, offset = 0) }
@@ -53,10 +51,17 @@ class StatsViewModel @Inject constructor(
 
     fun refresh() {
         val current = _uiState.value
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            val snap = statsRepository.loadStats(current.period, current.offset)
-            _uiState.update { it.copy(isLoading = false, snapshot = snap) }
+            try {
+                val snap = statsRepository.loadStats(current.period, current.offset)
+                _uiState.update { it.copy(isLoading = false, snapshot = snap) }
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isLoading = false) }
+            }
         }
     }
 

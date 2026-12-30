@@ -10,6 +10,8 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -173,6 +175,8 @@ class YtDlpEngine @Inject constructor(
             if (baseResult.isSuccess) return@withContext baseResult.getOrThrow()
 
             val firstErr = baseResult.exceptionOrNull()!!
+            if (firstErr is kotlinx.coroutines.CancellationException) throw firstErr
+            currentCoroutineContext().ensureActive()
             val firstMsg = firstErr.localizedMessage.orEmpty()
             val isYouTube = url.lowercase().let { it.contains("youtube.com") || it.contains("youtu.be") }
             val shouldRetryAltClient = isYouTube && (
@@ -296,7 +300,12 @@ class YtDlpEngine @Inject constructor(
             destFile = File(outputDir, "${safeName}_$suffix.${audioFile.extension}")
             suffix++
         }
-        audioFile.copyTo(destFile, overwrite = true)
+        try {
+            audioFile.copyTo(destFile, overwrite = true)
+        } catch (t: Throwable) {
+            runCatching { destFile.delete() }
+            throw t
+        }
 
         return DownloadedAudioResult(
             file = destFile,

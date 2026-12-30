@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,7 @@ import com.nihil.music.core.theme.EmeraldRune
 import com.nihil.music.core.theme.MidnightIndigo
 import com.nihil.music.core.theme.MistLavender
 import com.nihil.music.core.theme.StarlightWhite
+import com.nihil.music.shared.SongKey
 
 private val VK_COOKIE_DOMAINS = listOf(
     "https://vk.com",
@@ -94,25 +96,13 @@ private fun collectAllVkCookies(): String {
     return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
 }
 
-/**
- * Checks strictly for authenticated VK session cookies (excludes anonymous remixua/remixlhk).
- */
-private fun hasVkAuthCookie(cookieHeader: String): Boolean {
-    val markers = listOf("remixsid=", "remixnsid=", "remixdsid=")
-    return markers.any { marker ->
-        cookieHeader.contains(marker) &&
-            !cookieHeader.contains("${marker}deleted") &&
-            !cookieHeader.contains("$marker;")
-    }
-}
-
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun VkLoginDialog(
     onDismiss: () -> Unit,
     onCookiesCaptured: (cookieHeader: String) -> Unit,
 ) {
-    var sessionDetected by remember { mutableStateOf(hasVkAuthCookie(collectAllVkCookies())) }
+    var sessionDetected by remember { mutableStateOf(SongKey.hasVkAuthCookie(collectAllVkCookies())) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var activeMode by remember { mutableStateOf("mobile") } // "mobile" | "id"
@@ -122,6 +112,17 @@ fun VkLoginDialog(
             if (sessionDetected) "Активная сессия найдена — нажми «Сохранить вход»"
             else "Войди в аккаунт VK, затем нажми «Сохранить»",
         )
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                webViewRef?.stopLoading()
+                webViewRef?.webViewClient = WebViewClient()
+                webViewRef?.destroy()
+            }
+            webViewRef = null
+        }
     }
 
     Dialog(
@@ -295,7 +296,7 @@ fun VkLoginDialog(
                                 setSupportZoom(true)
                                 builtInZoomControls = true
                                 displayZoomControls = false
-                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 userAgentString =
                                     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
                             }
@@ -319,7 +320,7 @@ fun VkLoginDialog(
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     cm.flush()
                                     val all = collectAllVkCookies()
-                                    if (hasVkAuthCookie(all)) {
+                                    if (SongKey.hasVkAuthCookie(all)) {
                                         sessionDetected = true
                                         statusText = "Вход выполнен — нажми «Сохранить вход»"
                                     }
@@ -359,9 +360,10 @@ fun VkLoginDialog(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (rawCookies.isNotBlank()) {
+                        val cleaned = SongKey.sanitizeCookieHeader(rawCookies)
+                        if (cleaned.isNotBlank()) {
                             showManualDialog = false
-                            onCookiesCaptured(rawCookies.trim())
+                            onCookiesCaptured(cleaned)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ArcaneAmethyst),
