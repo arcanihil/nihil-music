@@ -15,10 +15,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -172,205 +175,263 @@ fun FullPlayerOverlay(
                     }
                 },
         ) {
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(horizontal = 24.dp, vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onClose) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Свернуть",
-                            tint = StarlightWhite,
-                            modifier = Modifier.size(30.dp),
-                        )
+                val isLandscape = maxWidth > maxHeight
+                val cleanAlbum = remember(track.album) {
+                    track.album.trim().takeIf { a -> a.isNotBlank() && !SongKey.isGenericFolderAlbum(a) }
+                }
+                val playBtnBrush = remember { Brush.linearGradient(colors = listOf(ArcaneAmethyst, AstralCyan)) }
+
+                val topBarContent: @Composable () -> Unit = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onClose) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Свернуть",
+                                tint = StarlightWhite,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "СЕЙЧАС ЗВУЧИТ",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CelestialGold.copy(alpha = 0.9f),
+                            )
+                            if (cleanAlbum != null) {
+                                Text(
+                                    text = cleanAlbum,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MistLavender,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        IconButton(onClick = onToggleFavorite) {
+                            Icon(
+                                imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = "Избранное",
+                                tint = if (track.isFavorite) CelestialGold else MistLavender,
+                            )
+                        }
                     }
+                }
+
+                val controlsContent: @Composable (Boolean) -> Unit = { compact ->
+                    Text(
+                        text = track.title,
+                        style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
+                        color = StarlightWhite,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
+                    Text(
+                        text = track.artist.ifBlank { "Неизвестный исполнитель" },
+                        style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                        color = MistLavender,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    Spacer(Modifier.height(if (compact) 10.dp else 22.dp))
+
+                    PlayerSeekSection(
+                        trackId = track.id,
+                        progressFlow = progressFlow,
+                        primaryGlow = primaryGlow,
+                        secondaryGlow = secondaryGlow,
+                        onSeekTo = onSeekTo,
+                    )
+
+                    Spacer(Modifier.height(if (compact) 8.dp else 14.dp))
+
+                    val playSize = if (compact) 62.dp else 74.dp
+                    val skipBtnSize = if (compact) 46.dp else 54.dp
+                    val skipIconSize = if (compact) 32.dp else 38.dp
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onToggleShuffle) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shuffle,
+                                contentDescription = "Перемешать",
+                                tint = if (state.shuffleEnabled) CelestialGold else DuskSlate,
+                            )
+                        }
+                        IconButton(onClick = onPrevious, modifier = Modifier.size(skipBtnSize)) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = "Предыдущий",
+                                tint = StarlightWhite,
+                                modifier = Modifier.size(skipIconSize),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(playSize)
+                                .clip(CircleShape)
+                                .background(playBtnBrush)
+                                .clickable(onClick = onTogglePlay),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Пауза / Старт",
+                                tint = VoidObsidian,
+                                modifier = Modifier.size(if (compact) 34.dp else 40.dp),
+                            )
+                        }
+                        IconButton(onClick = onNext, modifier = Modifier.size(skipBtnSize)) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "Следующий",
+                                tint = StarlightWhite,
+                                modifier = Modifier.size(skipIconSize),
+                            )
+                        }
+                        IconButton(onClick = onCycleRepeat) {
+                            val (icon, tint) = when (state.repeatMode) {
+                                Player.REPEAT_MODE_ONE -> Icons.Rounded.RepeatOne to CelestialGold
+                                Player.REPEAT_MODE_ALL -> Icons.Rounded.Repeat to AstralCyan
+                                else -> Icons.Rounded.Repeat to DuskSlate
+                            }
+                            Icon(imageVector = icon, contentDescription = "Повтор", tint = tint)
+                        }
+                    }
+
+                    Spacer(Modifier.height(if (compact) 10.dp else 22.dp))
+
+                    ArcaneGlassCard(
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = if (compact) 2.dp else 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                        ) {
+                            TextButton(onClick = { showEqSheet = true }) {
+                                Icon(
+                                    Icons.Rounded.GraphicEq,
+                                    null,
+                                    tint = if (eqState.enabled) AstralCyan else MistLavender,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("EQ", color = if (eqState.enabled) AstralCyan else StarlightWhite)
+                            }
+                            TextButton(onClick = { showSpeedSheet = true }) {
+                                Icon(Icons.Rounded.Speed, null, tint = MistLavender, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("${state.playbackSpeed}x", color = StarlightWhite)
+                            }
+                            TextButton(onClick = { showSleepSheet = true }) {
+                                Icon(
+                                    Icons.Rounded.NightlightRound,
+                                    null,
+                                    tint = if (state.sleepTimerMinutesLeft != null) CelestialGold else MistLavender,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    state.sleepTimerMinutesLeft?.let { "${it}м" } ?: "Сон",
+                                    color = if (state.sleepTimerMinutesLeft != null) CelestialGold else StarlightWhite,
+                                )
+                            }
+                            TextButton(onClick = { showQueueSheet = true }) {
+                                Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = MistLavender, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("${state.queue.size}", color = StarlightWhite)
+                            }
+                        }
+                    }
+                }
+
+                if (isLandscape) {
+                    val coverSize = minOf(maxHeight - 60.dp, maxWidth * 0.42f).coerceAtLeast(120.dp)
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        topBarContent()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.45f)
+                                    .fillMaxHeight(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                ReactiveCoverVisualizer(
+                                    coverUri = track.coverUri,
+                                    title = track.title,
+                                    isPlaying = state.isPlaying,
+                                    isVisualizerLive = isVisualizerLive,
+                                    onSampleVisualizer = onSampleVisualizer,
+                                    primaryGlow = primaryGlow,
+                                    secondaryGlow = secondaryGlow,
+                                    modifier = Modifier.size(coverSize),
+                                    appTheme = appTheme,
+                                )
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(0.55f)
+                                    .fillMaxHeight(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                controlsContent(true)
+                            }
+                        }
+                    }
+                } else {
+                    val maxCoverSide = minOf(maxWidth * 0.84f, maxHeight * 0.44f).coerceAtLeast(140.dp)
                     Column(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text(
-                            text = "СЕЙЧАС ЗВУЧИТ",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CelestialGold.copy(alpha = 0.9f),
+                        topBarContent()
+                        Spacer(Modifier.weight(0.7f))
+                        ReactiveCoverVisualizer(
+                            coverUri = track.coverUri,
+                            title = track.title,
+                            isPlaying = state.isPlaying,
+                            isVisualizerLive = isVisualizerLive,
+                            onSampleVisualizer = onSampleVisualizer,
+                            primaryGlow = primaryGlow,
+                            secondaryGlow = secondaryGlow,
+                            modifier = Modifier
+                                .size(maxCoverSide)
+                                .aspectRatio(1f),
+                            appTheme = appTheme,
                         )
-                        val cleanAlbum = remember(track.album) {
-                            track.album.trim().takeIf { a -> a.isNotBlank() && !SongKey.isGenericFolderAlbum(a) }
-                        }
-                        if (cleanAlbum != null) {
-                            Text(
-                                text = cleanAlbum,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MistLavender,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    IconButton(onClick = onToggleFavorite) {
-                        Icon(
-                            imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = "Избранное",
-                            tint = if (track.isFavorite) CelestialGold else MistLavender,
-                        )
+                        Spacer(Modifier.weight(0.7f))
+                        controlsContent(false)
+                        Spacer(Modifier.height(8.dp))
                     }
                 }
-
-                Spacer(Modifier.weight(0.7f))
-
-                ReactiveCoverVisualizer(
-                    coverUri = track.coverUri,
-                    title = track.title,
-                    isPlaying = state.isPlaying,
-                    isVisualizerLive = isVisualizerLive,
-                    onSampleVisualizer = onSampleVisualizer,
-                    primaryGlow = primaryGlow,
-                    secondaryGlow = secondaryGlow,
-                    appTheme = appTheme,
-                )
-
-                Spacer(Modifier.weight(0.7f))
-
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = StarlightWhite,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = track.artist.ifBlank { "Неизвестный исполнитель" },
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MistLavender,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                Spacer(Modifier.height(22.dp))
-
-                PlayerSeekSection(
-                    trackId = track.id,
-                    progressFlow = progressFlow,
-                    primaryGlow = primaryGlow,
-                    secondaryGlow = secondaryGlow,
-                    onSeekTo = onSeekTo,
-                )
-
-                Spacer(Modifier.height(14.dp))
-
-                val playBtnBrush = remember { Brush.linearGradient(colors = listOf(ArcaneAmethyst, AstralCyan)) }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onToggleShuffle) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shuffle,
-                            contentDescription = "Перемешать",
-                            tint = if (state.shuffleEnabled) CelestialGold else DuskSlate,
-                        )
-                    }
-                    IconButton(onClick = onPrevious, modifier = Modifier.size(54.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Предыдущий",
-                            tint = StarlightWhite,
-                            modifier = Modifier.size(38.dp),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(74.dp)
-                            .clip(CircleShape)
-                            .background(playBtnBrush)
-                            .clickable(onClick = onTogglePlay),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = "Пауза / Старт",
-                            tint = VoidObsidian,
-                            modifier = Modifier.size(40.dp),
-                        )
-                    }
-                    IconButton(onClick = onNext, modifier = Modifier.size(54.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = "Следующий",
-                            tint = StarlightWhite,
-                            modifier = Modifier.size(38.dp),
-                        )
-                    }
-                    IconButton(onClick = onCycleRepeat) {
-                        val (icon, tint) = when (state.repeatMode) {
-                            Player.REPEAT_MODE_ONE -> Icons.Rounded.RepeatOne to CelestialGold
-                            Player.REPEAT_MODE_ALL -> Icons.Rounded.Repeat to AstralCyan
-                            else -> Icons.Rounded.Repeat to DuskSlate
-                        }
-                        Icon(imageVector = icon, contentDescription = "Повтор", tint = tint)
-                    }
-                }
-
-                Spacer(Modifier.height(22.dp))
-
-                ArcaneGlassCard(
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                    ) {
-                        TextButton(onClick = { showEqSheet = true }) {
-                            Icon(
-                                Icons.Rounded.GraphicEq,
-                                null,
-                                tint = if (eqState.enabled) AstralCyan else MistLavender,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("EQ", color = if (eqState.enabled) AstralCyan else StarlightWhite)
-                        }
-                        TextButton(onClick = { showSpeedSheet = true }) {
-                            Icon(Icons.Rounded.Speed, null, tint = MistLavender, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("${state.playbackSpeed}x", color = StarlightWhite)
-                        }
-                        TextButton(onClick = { showSleepSheet = true }) {
-                            Icon(
-                                Icons.Rounded.NightlightRound,
-                                null,
-                                tint = if (state.sleepTimerMinutesLeft != null) CelestialGold else MistLavender,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                state.sleepTimerMinutesLeft?.let { "${it}м" } ?: "Сон",
-                                color = if (state.sleepTimerMinutesLeft != null) CelestialGold else StarlightWhite,
-                            )
-                        }
-                        TextButton(onClick = { showQueueSheet = true }) {
-                            Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = MistLavender, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("${state.queue.size}", color = StarlightWhite)
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
             }
         }
 

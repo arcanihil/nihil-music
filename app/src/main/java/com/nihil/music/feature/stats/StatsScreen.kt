@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -421,15 +423,45 @@ private fun ActivityBarChart(
                 },
         )
         Spacer(Modifier.height(8.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            buckets.forEach { bucket ->
-                Text(
-                    text = bucket.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MistLavender,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f),
-                )
+        if (buckets.size > 12) {
+            // Place sparse axis labels centered over their bar without wrapping into narrow columns
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val count = buckets.size
+                val gap = (maxWidth / count) * 0.28f
+                val barWidth = (maxWidth - gap * (count - 1)) / count
+                val labelWidth = 32.dp
+                val maxOffset = (maxWidth - labelWidth).coerceAtLeast(0.dp)
+                buckets.forEachIndexed { idx, bucket ->
+                    if (bucket.label.isNotBlank()) {
+                        val centerX = (barWidth + gap) * idx + barWidth / 2f
+                        val clampedX = (centerX - labelWidth / 2f).coerceIn(0.dp, maxOffset)
+                        Text(
+                            text = bucket.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MistLavender,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .width(labelWidth)
+                                .offset(x = clampedX),
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                buckets.forEach { bucket ->
+                    Text(
+                        text = bucket.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MistLavender,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -130,13 +131,15 @@ fun DownloaderScreen(
         .filter { it.status == DownloadJobEntity.STATUS_RUNNING || it.status == DownloadJobEntity.STATUS_QUEUED }
         .sortedBy { if (it.status == DownloadJobEntity.STATUS_RUNNING) 0 else 1 }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-    ) {
-        Spacer(Modifier.height(10.dp))
+    val hasClearable = state.jobs.any {
+        it.status in listOf(
+            DownloadJobEntity.STATUS_COMPLETED,
+            DownloadJobEntity.STATUS_FAILED,
+            DownloadJobEntity.STATUS_CANCELLED,
+        )
+    }
 
+    val headerBlock: @Composable () -> Unit = {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -153,29 +156,21 @@ fun DownloaderScreen(
                     color = MistLavender,
                 )
             }
-            if (state.jobs.any {
-                    it.status in listOf(
-                        DownloadJobEntity.STATUS_COMPLETED,
-                        DownloadJobEntity.STATUS_FAILED,
-                        DownloadJobEntity.STATUS_CANCELLED,
-                    )
-                }
-            ) {
+            if (hasClearable) {
                 IconButton(onClick = viewModel::clearFinished) {
                     Icon(Icons.Rounded.DeleteSweep, "Очистить завершённые", tint = MistLavender)
                 }
             }
         }
+    }
 
-        Spacer(Modifier.height(12.dp))
-
-        // URL input card
+    val inputCardBlock: @Composable (Boolean) -> Unit = { compact ->
         ArcaneGlassCard(
             accentBorder = true,
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(if (compact) 18.dp else 22.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
+            Column(modifier = Modifier.padding(if (compact) 12.dp else 14.dp)) {
                 OutlinedTextField(
                     value = state.inputUrl,
                     onValueChange = viewModel::setUrl,
@@ -210,7 +205,7 @@ fun DownloaderScreen(
                 )
 
                 if (state.detectedSource != null) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "Источник: ${state.detectedSource}",
@@ -229,55 +224,109 @@ fun DownloaderScreen(
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
 
-                Button(
-                    onClick = viewModel::startDownload,
-                    enabled = !state.isLoadingPlaylist,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = ArcaneAmethyst),
-                ) {
-                    if (state.isLoadingPlaylist) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = StarlightWhite,
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(Icons.Rounded.Download, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Скачать аудио", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                OutlinedButton(
-                    onClick = {
-                        if (state.vkConnected) {
-                            openVkCapture("https://m.vk.ru/audio", -1L)
-                        } else {
-                            onOpenSettings()
+                if (compact) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = viewModel::startDownload,
+                            enabled = !state.isLoadingPlaylist,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ArcaneAmethyst),
+                        ) {
+                            if (state.isLoadingPlaylist) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = StarlightWhite,
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Скачать аудио", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                            }
                         }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = StarlightWhite,
-                        containerColor = VoidObsidian.copy(alpha = 0.28f),
-                    ),
-                ) {
-                    Icon(Icons.Rounded.LibraryMusic, null, tint = CelestialGold, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (state.vkConnected) "Скачать из VK Музыки" else "Скачать из VK Музыки (нужен вход)",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                        OutlinedButton(
+                            onClick = {
+                                if (state.vkConnected) {
+                                    openVkCapture("https://m.vk.ru/audio", -1L)
+                                } else {
+                                    onOpenSettings()
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = StarlightWhite,
+                                containerColor = VoidObsidian.copy(alpha = 0.28f),
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.LibraryMusic, null, tint = CelestialGold, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (state.vkConnected) "Скачать из VK Музыки" else "VK Музыка (нужен вход)",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = viewModel::startDownload,
+                        enabled = !state.isLoadingPlaylist,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ArcaneAmethyst),
+                    ) {
+                        if (state.isLoadingPlaylist) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = StarlightWhite,
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(Icons.Rounded.Download, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Скачать аудио", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    OutlinedButton(
+                        onClick = {
+                            if (state.vkConnected) {
+                                openVkCapture("https://m.vk.ru/audio", -1L)
+                            } else {
+                                onOpenSettings()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = StarlightWhite,
+                            containerColor = VoidObsidian.copy(alpha = 0.28f),
+                        ),
+                    ) {
+                        Icon(Icons.Rounded.LibraryMusic, null, tint = CelestialGold, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (state.vkConnected) "Скачать из VK Музыки" else "Скачать из VK Музыки (нужен вход)",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                 }
 
                 state.feedbackMessage?.let { msg ->
@@ -286,10 +335,9 @@ fun DownloaderScreen(
                 }
             }
         }
+    }
 
-        Spacer(Modifier.height(12.dp))
-
-        // Subtle informational strip of supported platforms (non-interactive)
+    val platformsStripBlock: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -314,115 +362,233 @@ fun DownloaderScreen(
                     }
                 }
         }
+    }
 
-        Spacer(Modifier.height(14.dp))
-
-        if (failedJobs.isEmpty() && activeJobs.isEmpty()) {
-            ArcaneSectionTitle(title = "Очередь")
-            Spacer(Modifier.height(6.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(bottom = 24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(AstralCyan.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.Download, null, tint = AstralCyan, modifier = Modifier.size(30.dp))
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Text("Очередь пуста", style = MaterialTheme.typography.titleLarge)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Вставь ссылку сверху или нажми «Поделиться» в YouTube, VK или браузере",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MistLavender,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    )
-                }
-            }
-        } else {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isLandscape = maxWidth > maxHeight
+        if (isLandscape) {
             LazyColumn(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
             ) {
-                if (failedJobs.isNotEmpty()) {
-                    item(key = "failed_header") {
+                item(key = "hdr") { headerBlock() }
+                item(key = "input") { inputCardBlock(true) }
+                item(key = "chips") { platformsStripBlock() }
+
+                if (failedJobs.isEmpty() && activeJobs.isEmpty()) {
+                    item(key = "empty") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            ArcaneSectionTitle(title = "Очередь")
+                            Spacer(Modifier.height(6.dp))
+                            Text("Очередь пуста", style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "Вставь ссылку сверху или нажми «Поделиться» в YouTube, VK или браузере",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MistLavender,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            )
+                        }
+                    }
+                } else {
+                    if (failedJobs.isNotEmpty()) {
+                        item(key = "failed_header") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ArcaneSectionTitle(
+                                    title = "Ошибки (${failedJobs.size})",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (failedJobs.size > 1) {
+                                    TextButton(onClick = viewModel::retryAllFailed) {
+                                        Text("Повторить все", color = CelestialGold, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    TextButton(onClick = viewModel::dismissAllFailed) {
+                                        Text("Убрать", color = DuskSlate, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                        items(failedJobs, key = { "err_${it.id}" }) { job ->
+                            DownloadJobCard(
+                                job = job,
+                                onRetry = { viewModel.retry(job) },
+                                onOpenInVk = { openVkCapture(job.url, job.id) },
+                                onCancel = { viewModel.cancel(job.id) },
+                                onDelete = { viewModel.delete(job.id) },
+                            )
+                        }
+                    }
+                    item(key = "queue_header") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             ArcaneSectionTitle(
-                                title = "Ошибки (${failedJobs.size})",
+                                title = if (activeJobs.isNotEmpty()) "Очередь (${activeJobs.size})" else "Очередь",
                                 modifier = Modifier.weight(1f),
                             )
-                            if (failedJobs.size > 1) {
-                                TextButton(onClick = viewModel::retryAllFailed) {
-                                    Text("Повторить все", color = CelestialGold, style = MaterialTheme.typography.labelMedium)
-                                }
-                                TextButton(onClick = viewModel::dismissAllFailed) {
-                                    Text("Убрать", color = DuskSlate, style = MaterialTheme.typography.labelMedium)
+                            if (activeJobs.isNotEmpty()) {
+                                TextButton(onClick = viewModel::cancelAll) {
+                                    Text("Отменить все", color = CrimsonAlert, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
                     }
-                    items(failedJobs, key = { "err_${it.id}" }) { job ->
-                        DownloadJobCard(
-                            job = job,
-                            onRetry = { viewModel.retry(job) },
-                            onOpenInVk = { openVkCapture(job.url, job.id) },
-                            onCancel = { viewModel.cancel(job.id) },
-                            onDelete = { viewModel.delete(job.id) },
-                        )
-                    }
-                    item(key = "queue_spacer") {
-                        Spacer(Modifier.height(4.dp))
+                    if (activeJobs.isEmpty()) {
+                        item(key = "queue_empty_note") {
+                            Text(
+                                text = "Активных загрузок нет",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = DuskSlate,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            )
+                        }
+                    } else {
+                        items(activeJobs, key = { "q_${it.id}" }) { job ->
+                            DownloadJobCard(
+                                job = job,
+                                onRetry = { viewModel.retry(job) },
+                                onOpenInVk = { openVkCapture(job.url, job.id) },
+                                onCancel = { viewModel.cancel(job.id) },
+                                onDelete = { viewModel.delete(job.id) },
+                            )
+                        }
                     }
                 }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+            ) {
+                Spacer(Modifier.height(10.dp))
+                headerBlock()
+                Spacer(Modifier.height(12.dp))
+                inputCardBlock(false)
+                Spacer(Modifier.height(12.dp))
+                platformsStripBlock()
+                Spacer(Modifier.height(14.dp))
 
-                item(key = "queue_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                if (failedJobs.isEmpty() && activeJobs.isEmpty()) {
+                    ArcaneSectionTitle(title = "Очередь")
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(bottom = 24.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        ArcaneSectionTitle(
-                            title = if (activeJobs.isNotEmpty()) "Очередь (${activeJobs.size})" else "Очередь",
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (activeJobs.isNotEmpty()) {
-                            TextButton(onClick = viewModel::cancelAll) {
-                                Text("Отменить все", color = CrimsonAlert, style = MaterialTheme.typography.labelMedium)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(AstralCyan.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Download, null, tint = AstralCyan, modifier = Modifier.size(30.dp))
                             }
+                            Spacer(Modifier.height(10.dp))
+                            Text("Очередь пуста", style = MaterialTheme.typography.titleLarge)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Вставь ссылку сверху или нажми «Поделиться» в YouTube, VK или браузере",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MistLavender,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            )
                         }
-                    }
-                }
-
-                if (activeJobs.isEmpty()) {
-                    item(key = "queue_empty_note") {
-                        Text(
-                            text = "Активных загрузок нет",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = DuskSlate,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
                     }
                 } else {
-                    items(activeJobs, key = { "q_${it.id}" }) { job ->
-                        DownloadJobCard(
-                            job = job,
-                            onRetry = { viewModel.retry(job) },
-                            onOpenInVk = { openVkCapture(job.url, job.id) },
-                            onCancel = { viewModel.cancel(job.id) },
-                            onDelete = { viewModel.delete(job.id) },
-                        )
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                    ) {
+                        if (failedJobs.isNotEmpty()) {
+                            item(key = "failed_header") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ArcaneSectionTitle(
+                                        title = "Ошибки (${failedJobs.size})",
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (failedJobs.size > 1) {
+                                        TextButton(onClick = viewModel::retryAllFailed) {
+                                            Text("Повторить все", color = CelestialGold, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        TextButton(onClick = viewModel::dismissAllFailed) {
+                                            Text("Убрать", color = DuskSlate, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                            }
+                            items(failedJobs, key = { "err_${it.id}" }) { job ->
+                                DownloadJobCard(
+                                    job = job,
+                                    onRetry = { viewModel.retry(job) },
+                                    onOpenInVk = { openVkCapture(job.url, job.id) },
+                                    onCancel = { viewModel.cancel(job.id) },
+                                    onDelete = { viewModel.delete(job.id) },
+                                )
+                            }
+                            item(key = "queue_spacer") {
+                                Spacer(Modifier.height(4.dp))
+                            }
+                        }
+
+                        item(key = "queue_header") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ArcaneSectionTitle(
+                                    title = if (activeJobs.isNotEmpty()) "Очередь (${activeJobs.size})" else "Очередь",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (activeJobs.isNotEmpty()) {
+                                    TextButton(onClick = viewModel::cancelAll) {
+                                        Text("Отменить все", color = CrimsonAlert, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (activeJobs.isEmpty()) {
+                            item(key = "queue_empty_note") {
+                                Text(
+                                    text = "Активных загрузок нет",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = DuskSlate,
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                )
+                            }
+                        } else {
+                            items(activeJobs, key = { "q_${it.id}" }) { job ->
+                                DownloadJobCard(
+                                    job = job,
+                                    onRetry = { viewModel.retry(job) },
+                                    onOpenInVk = { openVkCapture(job.url, job.id) },
+                                    onCancel = { viewModel.cancel(job.id) },
+                                    onDelete = { viewModel.delete(job.id) },
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -62,6 +62,9 @@ internal fun ReactiveCoverVisualizer(
     onSampleVisualizer: (FloatArray) -> Unit,
     primaryGlow: Color,
     secondaryGlow: Color,
+    modifier: Modifier = Modifier
+        .fillMaxWidth(0.84f)
+        .aspectRatio(1f),
     appTheme: AppTheme = activeAppTheme,
 ) {
     val barCount = AudioVisualizerManager.BAR_COUNT
@@ -153,9 +156,7 @@ internal fun ReactiveCoverVisualizer(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxWidth(0.84f)
-            .aspectRatio(1f),
+        modifier = modifier,
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {

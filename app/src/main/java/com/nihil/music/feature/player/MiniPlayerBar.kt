@@ -69,14 +69,18 @@ fun MiniPlayerBar(
     modifier: Modifier = Modifier,
     appTheme: AppTheme = activeAppTheme,
     isAnimationActive: Boolean = true,
+    compact: Boolean = false,
 ) {
     val track = state.currentTrack ?: return
 
     ArcaneGlassCard(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clickable(onClick = onExpand),
+        modifier = (if (compact) {
+            modifier
+        } else {
+            modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        }).clickable(onClick = onExpand),
         shape = RoundedCornerShape(18.dp),
         accentBorder = true,
         backgroundColor = MiniPlayerBackground,
@@ -87,22 +91,26 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .then(if (compact) Modifier.weight(1f) else Modifier)
+                    .padding(
+                        horizontal = if (compact) 8.dp else 12.dp,
+                        vertical = if (compact) 4.dp else 9.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TrackCoverArt(
                     coverUri = track.coverUri,
                     contentDescription = track.title,
-                    modifier = Modifier.size(44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    iconSize = 20.dp,
+                    modifier = Modifier.size(if (compact) 34.dp else 44.dp),
+                    shape = RoundedCornerShape(if (compact) 9.dp else 12.dp),
+                    iconSize = if (compact) 16.dp else 20.dp,
                 )
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = track.title,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                             color = StarlightWhite,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -119,20 +127,26 @@ fun MiniPlayerBar(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onClick = onTogglePlay) {
+                IconButton(
+                    onClick = onTogglePlay,
+                    modifier = if (compact) Modifier.size(34.dp) else Modifier,
+                ) {
                     Icon(
                         imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = "Воспроизвести / Пауза",
                         tint = StarlightWhite,
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(if (compact) 22.dp else 28.dp),
                     )
                 }
-                IconButton(onClick = onNext) {
+                IconButton(
+                    onClick = onNext,
+                    modifier = if (compact) Modifier.size(34.dp) else Modifier,
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = "Следующий",
                         tint = MistLavender,
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(if (compact) 21.dp else 26.dp),
                     )
                 }
             }

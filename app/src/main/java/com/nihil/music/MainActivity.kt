@@ -14,9 +14,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -226,7 +229,8 @@ class MainActivity : ComponentActivity() {
                     showStars = prefs.showStarsBackground && !playerState.isFullPlayerVisible,
                     appTheme = prefs.appTheme,
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val isLandscape = maxWidth > maxHeight
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -268,35 +272,80 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            // Anchored bottom stack: MiniPlayer + Bottom Navigation (no overlap with content)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp, bottom = 8.dp),
-                            ) {
-                                if (playerState.currentTrack != null) {
-                                    MiniPlayerBar(
-                                        state = playerState,
-                                        progressFlow = playerController.progress,
-                                        appTheme = prefs.appTheme,
-                                        isAnimationActive = !playerState.isFullPlayerVisible,
-                                        onExpand = playerController::openFullPlayer,
-                                        onTogglePlay = playerController::togglePlayPause,
-                                        onNext = playerController::skipNext,
+                            if (isLandscape) {
+                                // Compact side-by-side bottom bar in landscape to preserve vertical content room
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (playerState.currentTrack != null) {
+                                        MiniPlayerBar(
+                                            state = playerState,
+                                            progressFlow = playerController.progress,
+                                            appTheme = prefs.appTheme,
+                                            isAnimationActive = !playerState.isFullPlayerVisible,
+                                            compact = true,
+                                            modifier = Modifier
+                                                .weight(0.46f)
+                                                .height(54.dp),
+                                            onExpand = playerController::openFullPlayer,
+                                            onTogglePlay = playerController::togglePlayPause,
+                                            onNext = playerController::skipNext,
+                                        )
+                                    }
+                                    ArcaneBottomNavBar(
+                                        currentRoute = currentRoute,
+                                        compact = true,
+                                        modifier = (if (playerState.currentTrack != null) {
+                                            Modifier.weight(0.54f)
+                                        } else {
+                                            Modifier.fillMaxWidth()
+                                        }).height(54.dp),
+                                        onSelect = { dest ->
+                                            if (currentRoute != dest.route) {
+                                                navController.navigate(dest.route) {
+                                                    popUpTo(AppDestination.LIBRARY.route) { saveState = true }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            }
+                                        },
                                     )
                                 }
-                                ArcaneBottomNavBar(
-                                    currentRoute = currentRoute,
-                                    onSelect = { dest ->
-                                        if (currentRoute != dest.route) {
-                                            navController.navigate(dest.route) {
-                                                popUpTo(AppDestination.LIBRARY.route) { saveState = true }
-                                                launchSingleTop = true
-                                                restoreState = true
+                            } else {
+                                // Anchored bottom stack: MiniPlayer + Bottom Navigation (no overlap with content)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp, bottom = 8.dp),
+                                ) {
+                                    if (playerState.currentTrack != null) {
+                                        MiniPlayerBar(
+                                            state = playerState,
+                                            progressFlow = playerController.progress,
+                                            appTheme = prefs.appTheme,
+                                            isAnimationActive = !playerState.isFullPlayerVisible,
+                                            onExpand = playerController::openFullPlayer,
+                                            onTogglePlay = playerController::togglePlayPause,
+                                            onNext = playerController::skipNext,
+                                        )
+                                    }
+                                    ArcaneBottomNavBar(
+                                        currentRoute = currentRoute,
+                                        onSelect = { dest ->
+                                            if (currentRoute != dest.route) {
+                                                navController.navigate(dest.route) {
+                                                    popUpTo(AppDestination.LIBRARY.route) { saveState = true }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
                                             }
-                                        }
-                                    },
-                                )
+                                        },
+                                    )
+                                }
                             }
                         }
 
@@ -363,18 +412,25 @@ class MainActivity : ComponentActivity() {
 private fun ArcaneBottomNavBar(
     currentRoute: String,
     onSelect: (AppDestination) -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     ArcaneGlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp),
-        shape = RoundedCornerShape(22.dp),
+        modifier = if (compact) {
+            modifier
+        } else {
+            modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+        },
+        shape = RoundedCornerShape(if (compact) 18.dp else 22.dp),
         backgroundColor = BottomBarBackground,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .then(if (compact) Modifier.fillMaxHeight() else Modifier)
+                .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = if (compact) 4.dp else 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -383,24 +439,26 @@ private fun ArcaneBottomNavBar(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(if (compact) 12.dp else 14.dp))
                         .background(if (selected) ArcaneAmethyst.copy(alpha = 0.25f) else Color.Transparent)
                         .clickable { onSelect(dest) }
-                        .padding(vertical = 7.dp),
+                        .padding(vertical = if (compact) 4.dp else 7.dp, horizontal = if (compact) 2.dp else 0.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
                     Icon(
                         imageVector = dest.icon,
                         contentDescription = dest.label,
                         tint = if (selected) CelestialGold else DuskSlate,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(if (compact) 19.dp else 22.dp),
                     )
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(if (compact) 1.dp else 2.dp))
                     Text(
                         text = dest.label,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (selected) CelestialGold else DuskSlate,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

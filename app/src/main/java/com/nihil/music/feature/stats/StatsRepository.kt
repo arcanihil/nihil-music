@@ -256,7 +256,7 @@ class StatsRepository @Inject constructor(
             (0 until daysInMonth).map { i ->
                 val d = i + 1
                 ChartBucket(
-                    label = if (d == 1 || d % 5 == 0 || d == daysInMonth) d.toString() else "",
+                    label = if (d == 1 || (d % 5 == 0 && d < daysInMonth - 1) || d == daysInMonth) d.toString() else "",
                     listenedMinutes = msByDay[i] / 60_000f,
                     plays = playsByDay[i],
                 )

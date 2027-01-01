@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -122,12 +123,14 @@ fun LibraryScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-    ) {
-        Spacer(Modifier.height(10.dp))
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isLandscape = maxWidth > maxHeight
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+        ) {
+            Spacer(Modifier.height(if (isLandscape) 4.dp else 10.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -266,59 +269,111 @@ fun LibraryScreen(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(if (isLandscape) 4.dp else 10.dp))
 
-        OutlinedTextField(
-            value = state.searchQuery,
-            onValueChange = viewModel::setSearchQuery,
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Поиск трека или исполнителя...", color = DuskSlate) },
-            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = ArcaneAmethystGlow) },
-            trailingIcon = {
-                if (state.searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { viewModel.setSearchQuery("") }) {
-                        Icon(Icons.Rounded.Close, "Очистить", tint = MistLavender)
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = ArcaneSurface.copy(alpha = 0.85f),
-                unfocusedContainerColor = ArcaneSurface.copy(alpha = 0.65f),
-                focusedBorderColor = ArcaneAmethystGlow,
-                unfocusedBorderColor = Color.White.copy(alpha = 0.12f),
-                focusedTextColor = StarlightWhite,
-                unfocusedTextColor = StarlightWhite,
-            ),
-        )
-
-        if (state.selectedPlaylist == null) {
-            Spacer(Modifier.height(10.dp))
+        if (isLandscape && state.selectedPlaylist == null) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                LibraryTab.entries.forEach { tab ->
-                    FilterChip(
-                        selected = state.selectedTab == tab,
-                        onClick = { viewModel.selectTab(tab) },
-                        label = { Text(tab.label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = ArcaneAmethyst,
-                            selectedLabelColor = StarlightWhite,
-                            containerColor = ArcaneSurface.copy(alpha = 0.7f),
-                            labelColor = MistLavender,
-                        ),
-                    )
+                OutlinedTextField(
+                    value = state.searchQuery,
+                    onValueChange = viewModel::setSearchQuery,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Поиск трека или исполнителя...", color = DuskSlate) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = ArcaneAmethystGlow) },
+                    trailingIcon = {
+                        if (state.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                                Icon(Icons.Rounded.Close, "Очистить", tint = MistLavender)
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = ArcaneSurface.copy(alpha = 0.85f),
+                        unfocusedContainerColor = ArcaneSurface.copy(alpha = 0.65f),
+                        focusedBorderColor = ArcaneAmethystGlow,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.12f),
+                        focusedTextColor = StarlightWhite,
+                        unfocusedTextColor = StarlightWhite,
+                    ),
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LibraryTab.entries.forEach { tab ->
+                        FilterChip(
+                            selected = state.selectedTab == tab,
+                            onClick = { viewModel.selectTab(tab) },
+                            label = { Text(tab.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ArcaneAmethyst,
+                                selectedLabelColor = StarlightWhite,
+                                containerColor = ArcaneSurface.copy(alpha = 0.7f),
+                                labelColor = MistLavender,
+                            ),
+                        )
+                    }
+                }
+            }
+        } else {
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = viewModel::setSearchQuery,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Поиск трека или исполнителя...", color = DuskSlate) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = ArcaneAmethystGlow) },
+                trailingIcon = {
+                    if (state.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                            Icon(Icons.Rounded.Close, "Очистить", tint = MistLavender)
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = ArcaneSurface.copy(alpha = 0.85f),
+                    unfocusedContainerColor = ArcaneSurface.copy(alpha = 0.65f),
+                    focusedBorderColor = ArcaneAmethystGlow,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.12f),
+                    focusedTextColor = StarlightWhite,
+                    unfocusedTextColor = StarlightWhite,
+                ),
+            )
+
+            if (state.selectedPlaylist == null) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LibraryTab.entries.forEach { tab ->
+                        FilterChip(
+                            selected = state.selectedTab == tab,
+                            onClick = { viewModel.selectTab(tab) },
+                            label = { Text(tab.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ArcaneAmethyst,
+                                selectedLabelColor = StarlightWhite,
+                                containerColor = ArcaneSurface.copy(alpha = 0.7f),
+                                labelColor = MistLavender,
+                            ),
+                        )
+                    }
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(if (isLandscape) 6.dp else 8.dp))
 
         if (state.selectedTab == LibraryTab.PLAYLISTS && state.selectedPlaylist == null) {
             if (state.playlists.isEmpty()) {
@@ -388,6 +443,7 @@ fun LibraryScreen(
                     )
                 }
             }
+        }
         }
     }
 
